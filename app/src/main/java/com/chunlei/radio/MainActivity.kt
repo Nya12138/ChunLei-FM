@@ -70,6 +70,7 @@ import com.chunlei.radio.ui.EditorSheet
 import com.chunlei.radio.ui.ExportSheet
 import com.chunlei.radio.ui.FreqSheet
 import com.chunlei.radio.ui.FavPage
+import com.chunlei.radio.ui.GlobalPage
 import com.chunlei.radio.ui.HomePage
 import com.chunlei.radio.ui.ImportSheet
 import com.chunlei.radio.ui.LocalGroups
@@ -289,6 +290,10 @@ fun AppRoot(vm: RadioViewModel) {
                             onShowMore = { limit += 240 },
                             onMore = { sheet = Sheet.Action(it) },
                             modifier = Modifier.fillMaxSize(),
+                        )
+                        "global" -> GlobalPage(
+                            theme = theme, state = state, vm = vm,
+                            onLocate = onLocate, modifier = Modifier.fillMaxSize(),
                         )
                         "fav" -> FavPage(
                             theme = theme, state = state, vm = vm, recent = recentList, favs = favList,

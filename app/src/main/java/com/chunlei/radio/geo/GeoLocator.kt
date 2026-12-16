@@ -11,6 +11,8 @@ import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.RadioDb
+import com.chunlei.radio.data.WorldGeo
+import com.chunlei.radio.data.WorldLoc
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -107,10 +109,36 @@ class GeoLocator(context: Context, private val db: RadioDb) {
         null
     }
 
-    private fun httpGet(url: String, cs: java.nio.charset.Charset?): String {
+    /**
+     * 海外/全球位置兜底（ GeoNames 最近城市 + ipwho.is 经纬度）：
+     * 国内定位流程已经覆盖中国省市；当 IP 在海外时用它识别所在国家 / 城市，供「全球」页就近听台。
+     */
+    suspend fun locateWorldByIp(worldGeo: WorldGeo, timeoutMs: Int = 6000): WorldLoc? = withContext(Dispatchers.IO) {
+        try {
+            val o = JSONObject(httpGet("https://ipwho.is/", null, timeoutMs))
+            if (!o.optBoolean("success", true)) return@withContext null
+            val cc = o.optString("country_code").trim().uppercase()
+            if (cc.length != 2) return@withContext null
+            val lat = o.optDouble("latitude", Double.NaN).takeIf { !it.isNaN() }
+            val lon = o.optDouble("longitude", Double.NaN).takeIf { !it.isNaN() }
+            if (lat != null && lon != null) {
+                worldGeo.locate(lat, lon)?.let { return@withContext it.copy(src = "ip") }
+            }
+            WorldLoc(
+                countryCode = cc,
+                countryName = worldGeo.label(cc),
+                city = o.optString("city"),
+                lat = lat, lon = lon, distanceKm = null, src = "ip",
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun httpGet(url: String, cs: java.nio.charset.Charset?, timeoutMs: Int = 5000): String {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 5000
-            readTimeout = 5000
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
             requestMethod = "GET"
             instanceFollowRedirects = true
             setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) ChunleiRadio/1.0")

@@ -17,14 +17,21 @@ import androidx.media3.session.SessionToken
 import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.DeadInfo
 import com.chunlei.radio.data.GeoLoc
+import com.chunlei.radio.data.GlobalApi
+import com.chunlei.radio.data.GlobalFmt
+import com.chunlei.radio.data.GlobalStation
+import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
 import com.chunlei.radio.data.Province
 import com.chunlei.radio.data.RadioDb
 import com.chunlei.radio.data.RadioStore
+import com.chunlei.radio.data.RoamDialApi
 import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.Station
+import com.chunlei.radio.data.WorldGeo
+import com.chunlei.radio.data.WorldLoc
 import com.chunlei.radio.geo.GeoLocator
 import com.chunlei.radio.player.PlaybackService
 import com.chunlei.radio.player.RadioBridge
@@ -86,6 +93,10 @@ data class UiState(
     val lastScan: ScanSummary? = null,
     val sleepRemainSec: Int? = null,
     val theme: String = "ink",
+    /** GeoNames 世界位置（全球页「你在这里」；国内则为国家 CN + 城市） */
+    val world: WorldLoc? = null,
+    /** 全球电台页状态（搜索 / 分类 / 国家 / 结果 / 加载 / 正在解析） */
+    val global: GlobalState = GlobalState(),
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -94,6 +105,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val db = RadioDb.load(app)
     private val store = RadioStore(app)
     private val locator = GeoLocator(app, db)
+    private val worldGeo: WorldGeo = run { WorldGeo.init(app); WorldGeo.get()!! }
 
     private val _ui = MutableStateFlow(
         UiState(provs = db.provinces, provOrder = db.provOrder, volume = store.volume)
@@ -121,7 +133,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var scanToken = 0
     private var sleepJob: Job? = null
 
+    // ------------------------------------------------------------ 全球电台（RoamDial / Radio Browser / GeoNames）
+    private var worldLoc: WorldLoc? = null
+    private var globalJob: Job? = null
+    private var globalSeq = 0
+    private var globalQueue: List<GlobalStation> = emptyList()
+    private var globalCurrent: GlobalStation? = null
+
     init {
+        worldLoc = worldGeo.fromGeo(store.geo, db.provinces.map { it.id }.toSet())
         refresh()
         restoreLast()
         connectController()
@@ -172,6 +192,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 volume = store.volume,
                 lastScan = store.lastScan,
                 theme = store.theme,
+                world = worldLoc,
+                global = st.global,
             )
         }
         updateQueue()
@@ -185,7 +207,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun station(id: String?): Station? = if (id == null) null else _ui.value.all.firstOrNull { it.id == id }
 
-    fun provName(id: String): String = db.provName(id)
+    /** 省名；全球电台 / 全球收藏用 ISO 国家码作 prov 时返回 GeoNames 本地化国家名 */
+    fun provName(id: String): String = db.provName(id).ifBlank {
+        worldGeo.country(id)?.let { c -> c.zh.ifBlank { c.name }.ifBlank { c.code } } ?: ""
+    }
 
     // ============================================================ 播放控制
 
@@ -405,10 +430,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         return if (list.isEmpty()) v.sortedBy { it.name } else list
     }
 
-    /** 把当前本地队列快照写给通知控制台兜底切台用 */
-    private fun updateQueue() {
-        val q = buildLocalQueue()
-        tuneQueue = q
+    private fun writeBridgeQueue(q: List<Station>) {
         val arr = JSONArray()
         q.take(80).forEach { st ->
             arr.put(JSONObject().apply {
@@ -423,8 +445,30 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         RadioBridge.saveQueue(application, arr.toString())
     }
 
+    /** 把当前本地队列快照写给通知控制台兜底切台用；正在播放全球电台时只保留当前台（下一步由全球队列负责） */
+    private fun updateQueue() {
+        val cur = currentStation
+        if (cur != null && cur.id.startsWith("g-")) {
+            writeBridgeQueue(listOf(cur))
+            return
+        }
+        val q = buildLocalQueue()
+        tuneQueue = q
+        writeBridgeQueue(q)
+    }
+
     /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
     fun stepStation(dir: Int) {
+        val cur = currentStation
+        if (cur != null && cur.id.startsWith("g-") && globalQueue.isNotEmpty()) {
+            if (globalQueue.size <= 1) return
+            val idx = globalQueue.indexOfFirst { "g-${it.source}-${it.id}" == cur.id }
+            if (idx >= 0) {
+                val next = globalQueue[((idx + dir) % globalQueue.size + globalQueue.size) % globalQueue.size]
+                if ("g-${next.source}-${next.id}" != cur.id) playGlobal(next, globalQueue)
+                return
+            }
+        }
         val q = tuneQueue.ifEmpty { buildLocalQueue() }
         if (q.isEmpty()) {
             messages.tryEmit("频道簿里还没有可播放的电台")
@@ -436,7 +480,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun artistOf(st: Station): String {
-        val prov = db.provName(st.prov)
+        val prov = provName(st.prov)
         val sb = StringBuilder(prov)
         if (st.city.isNotBlank()) sb.append(" · ").append(st.city)
         sb.append(" · ").append(Cats.label(st.cat))
@@ -822,13 +866,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun autoLocateByIpOnFirstLaunch() {
         if (store.geo != null) return
         viewModelScope.launch {
-            val loc = runCatching { locator.locateByIp() }.getOrNull() ?: return@launch
-            if (store.geo == null) {
-                store.geo = loc
-                store.save()
-                refresh()
-                messages.tryEmit("已按网络位置筛选：${regionName(loc)}")
+            val loc = runCatching { locator.locateByIp() }.getOrNull()
+            if (loc != null) {
+                if (store.geo == null) {
+                    store.geo = loc
+                    worldLoc = worldGeo.fromGeo(loc, db.provinces.map { it.id }.toSet())
+                    store.save()
+                    refresh()
+                    messages.tryEmit("已按网络位置筛选：${regionName(loc)}")
+                }
+                return@launch
             }
+            // 海外 IP：识别所在国家 / 城市（GeoNames），只更新「全球」位置，不影响本地电台筛选
+            val w = runCatching { locator.locateWorldByIp(worldGeo) }.getOrNull() ?: return@launch
+            worldLoc = w
+            _ui.update { it.copy(world = w) }
         }
     }
 
@@ -849,11 +901,20 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (loc == null) loc = runCatching { locator.locateByIp() }.getOrNull()
             if (loc != null) {
                 store.geo = loc
+                worldLoc = worldGeo.fromGeo(loc, db.provinces.map { it.id }.toSet())
                 store.save()
                 refresh()
                 messages.tryEmit("已定位：${regionName(loc)}（${locSrcLabel(loc.src)}）")
             } else {
-                messages.tryEmit("定位失败：请检查定位权限或网络，也可手动选择省份")
+                // 海外定位兜底：GeoNames 最近城市 + ipwho.is（不改中国省市筛选）
+                val w = runCatching { locator.locateWorldByIp(worldGeo) }.getOrNull()
+                if (w != null) {
+                    worldLoc = w
+                    _ui.update { it.copy(world = w) }
+                    messages.tryEmit("已定位：${w.countryName}${if (w.city.isNotBlank()) " · ${w.city}" else ""}（网络位置）")
+                } else {
+                    messages.tryEmit("定位失败：请检查定位权限或网络，也可手动选择省份")
+                }
             }
             _ui.update { it.copy(locating = false) }
         }
@@ -867,6 +928,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setGeoManual(prov: String, city: String = "") {
         store.geo = GeoLoc(prov = prov, city = city, src = "manual")
+        worldLoc = worldGeo.fromGeo(store.geo, db.provinces.map { it.id }.toSet())
         store.save()
         refresh()
         messages.tryEmit("已切换到：${regionName(GeoLoc(prov, city))}")
@@ -874,6 +936,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearGeo() {
         store.geo = null
+        worldLoc = null
         store.save()
         refresh()
     }
@@ -1058,6 +1121,147 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ============================================================ 全球电台（RoamDial + Radio Browser + GeoNames）
+
+    /** 搜索全球电台：同时查 RoamDial（探测目录）与 Radio Browser（多镜像），按 台名+国家 去重合并 */
+    fun globalSearch(query: String, genre: String, country: String = "", city: String = "") {
+        val seq = ++globalSeq
+        _ui.update { it.copy(global = it.global.copy(query = query, genre = genre, country = country, city = city, loading = true, error = "")) }
+        globalJob?.cancel()
+        globalJob = viewModelScope.launch {
+            val res = runCatching { GlobalApi.search(query, country, genre, city) }
+            res.onSuccess { r ->
+                if (seq != globalSeq) return@onSuccess
+                _ui.update { st ->
+                    st.copy(
+                        global = st.global.copy(
+                            loading = false, loaded = true,
+                            stations = r.stations,
+                            sourceNote = r.note,
+                            error = if (r.stations.isEmpty()) "没有找到匹配的电台，换个关键词或筛选条件试试" else "",
+                        )
+                    )
+                }
+            }.onFailure { e ->
+                if (seq != globalSeq) return@onFailure
+                _ui.update { st ->
+                    st.copy(
+                        global = st.global.copy(
+                            loading = false, loaded = true,
+                            stations = emptyList(), sourceNote = "",
+                            error = GlobalApi.describeError(e),
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** 随手转地球：RoamDial 随机调台（带 ICY 当前曲目）；RoamDial 失败时从当前结果里随机挑一个 */
+    fun globalRandom() {
+        viewModelScope.launch {
+            val f = _ui.value.global
+            val r = runCatching { RoamDialApi.random(f.country, f.genre) }
+            val gs = r.getOrNull()
+            if (gs != null) {
+                messages.tryEmit("转到了：${gs.name} · ${GlobalFmt.countryDisplay(gs)}")
+                playGlobal(gs, emptyList())
+                return@launch
+            }
+            val pool = _ui.value.global.stations
+            if (pool.isNotEmpty()) {
+                val pick = pool.random()
+                messages.tryEmit("转到了：${pick.name} · ${GlobalFmt.countryDisplay(pick)}")
+                playGlobal(pick, pool)
+            } else {
+                messages.tryEmit("随机调台失败：" + GlobalApi.describeError(r.exceptionOrNull() ?: RuntimeException("网络不可用")))
+            }
+        }
+    }
+
+    /** 播放全球电台：解析真实流地址（RoamDial /api/stations/{id} 或 RB url_resolved）→ 转 Station → 走现有播放器 */
+    fun playGlobal(gs: GlobalStation, queue: List<GlobalStation> = emptyList()) {
+        if (_ui.value.global.resolvingId == gs.id) return
+        globalQueue = if (queue.isEmpty()) listOf(gs) else queue
+        globalCurrent = gs
+        _ui.update { it.copy(global = it.global.copy(resolvingId = gs.id, nowTitle = gs.nowTitle, nowStationId = gs.id)) }
+        viewModelScope.launch {
+            val res = runCatching { GlobalApi.toPlayable(gs) }
+            res.onSuccess { st ->
+                _ui.update { it.copy(global = it.global.copy(resolvingId = "")) }
+                play(st)
+                updateQueue()
+                if (gs.source == "rd") fetchGlobalNow(gs)
+            }.onFailure { e ->
+                _ui.update { it.copy(global = it.global.copy(resolvingId = "")) }
+                messages.tryEmit("无法播放「${gs.name}」：${GlobalApi.describeError(e)}")
+            }
+        }
+    }
+
+    private fun fetchGlobalNow(gs: GlobalStation) {
+        viewModelScope.launch {
+            val t = GlobalApi.nowTitle(gs)
+            _ui.update { st ->
+                if (st.global.nowStationId == gs.id) st.copy(global = st.global.copy(nowTitle = t)) else st
+            }
+        }
+    }
+
+    /** 刷新当前全球电台的实时曲目（ICY）；页面可见时定时调用 */
+    fun refreshGlobalNow() {
+        val gs = globalCurrent ?: return
+        if (gs.source != "rd") return
+        if (_ui.value.current?.id != "g-${gs.source}-${gs.id}") return
+        fetchGlobalNow(gs)
+    }
+
+    /** 全球电台加入春雷频道簿（可同时收藏）：解析流 → 写入自定义电台 → refresh 后可见/可编辑/可体检 */
+    fun saveGlobalStation(gs: GlobalStation, fav: Boolean = true) {
+        viewModelScope.launch {
+            messages.tryEmit("正在保存「${gs.name}」…")
+            val res = runCatching { GlobalApi.toPlayable(gs) }
+            res.onFailure {
+                messages.tryEmit("保存失败：${GlobalApi.describeError(it)}")
+                return@launch
+            }
+            val st0 = res.getOrThrow()
+            val dup = _ui.value.all.firstOrNull { it.url == st0.url }
+            val targetId: String
+            if (dup != null) {
+                targetId = dup.id
+            } else {
+                store.seq += 1
+                val baseId = ("gc-" + gs.source + "-" + gs.id).replace(Regex("[^A-Za-z0-9_-]"), "").take(30)
+                val id = if (store.custom.any { it.id == baseId } || db.stations.any { it.id == baseId }) {
+                    "gc-${System.currentTimeMillis().toString(36)}"
+                } else baseId
+                store.custom.add(
+                    st0.copy(
+                        id = id, builtin = false, custom = true, edited = false,
+                        src = if (gs.source == "rb") "radiobrowser" else "roamdial",
+                        verified = gs.healthOk == true,
+                    )
+                )
+                targetId = id
+                store.save()
+                refresh()
+            }
+            if (fav && targetId !in store.favs) {
+                store.favs.add(targetId)
+                store.save()
+                refresh()
+            }
+            messages.tryEmit(
+                when {
+                    dup != null -> if (fav) "频道簿里已有「${dup.name}」，已加入收藏" else "频道簿里已有「${dup.name}」"
+                    fav -> "已加入「我的电台」并收藏「${gs.name}」"
+                    else -> "已把「${gs.name}」加入自定义电台"
+                }
+            )
+        }
+    }
+
     // ============================================================ 备份 / 恢复
 
     fun exportJson(): String = store.toJson().toString(1)
@@ -1072,6 +1276,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         stopPlayback()
         store.resetAll()
         currentStation = null
+        globalQueue = emptyList()
+        globalCurrent = null
+        worldLoc = null
+        _ui.update { it.copy(global = GlobalState()) }
         refresh()
         messages.tryEmit("已恢复到初始内置电台库")
     }
@@ -1087,6 +1295,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         watchdog?.cancel()
         scanJob?.cancel()
         sleepJob?.cancel()
+        globalJob?.cancel()
         mainHandler.removeCallbacks(saveRunnable)
         RadioBridge.onStep = null
         RadioBridge.onToggle = null

@@ -1,16 +1,17 @@
 # 春雷收音机 · 网络电台（原生 Kotlin / Android）
 
-一个现代、干净、可换肤的 Android 网络收音机 App：内置 719 个国内电台（央广 / 31 个省级行政区 / 163 个城市），支持按定位筛选本地台、收藏与预设、自定义 m3u8 链接、M3U 批量导入、一键体检与失效电台重新配置、后台播放与常驻通知控制台。
+一个现代、干净、可换肤的 Android 网络收音机 App：内置 719 个国内电台（央广 / 31 个省级行政区 / 163 个城市），并接入 RoamDial / Radio Browser / GeoNames 覆盖全球 4 万+ 电台、200+ 国家/地区；支持按定位筛选本地台、全球搜索与随机调台、收藏与预设、自定义 m3u8 链接、M3U 批量导入、一键体检与失效电台重新配置、后台播放与常驻通知控制台。
 
 - **四套可切换主题**：墨夜调频 / 柔光玻璃 / 潮纸签名 / 光环调频（界面上的一切——Hero 播放器、列表、导航、弹层、芯片、按钮——都随主题变化）
 - **应用图标随主题切换**：四个 `activity-alias` 各配一套自适应图标与圆形图标，切换主题时热切换桌面图标
 - **四套通知中心常驻播放控制台**：每个主题一套紧凑双行 RemoteViews 布局与配色（波段/状态/地区 + 大频率/台名 + 上一个/播放暂停/下一个）；无频点台自动隐藏数字并放大台名
 - **真实音频频谱**：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
 - **频率可信且可自设**：只展示数据源真实标注的 FM/AM 频点（无频点不显示任何数字）；用户可为任意电台手动设置/清除频点
+- **全球电台**：接入 RoamDial（Radio Browser 快照 + 真实探测 + ICY 曲目）、Radio Browser 多镜像与 GeoNames 离线地理库 —— 4 万+ 可播电台、200+ 国家/地区，支持搜索 / 分类 / 国家筛选 / 随机调台 / 一键加入频道簿
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.4.0
+- minSdk 24 / targetSdk 35 / versionName 1.5.0
 
 ---
 
@@ -56,25 +57,41 @@
 - 预设 1–6：在任意电台菜单里存入 / 清空。
 - **频率规则**：只显示数据源里真实标注的频点（342 个台有 FM/AM 标注；不生成任何虚拟数字）。点 Hero 的大频率/台名、或电台菜单「设置频率」可手动设频（FM 87.5–108.5 / AM 500–1700，支持 `100.4`、`FM100.4`、`846`、`AM846` 写法），也可「清除频点」；内置台写入本地覆盖，与默认相同自动回到继承；修改立即同步到 Hero、卡片、列表与通知控制台。
 
-### 2. 自定义 m3u8 等链接
+### 2. 全球电台 · RoamDial + Radio Browser + GeoNames（全部接入）
+底部「全球」页：4 万+ 可播电台 · 200+ 国家/地区，支持关键词搜索、10 个分类芯片、国家/地区选择（中文 / English / ISO 码 / 首都均可搜）与「随手转地球 · 随机调台」。
+
+| 数据源 | 在本 App 中承担什么 |
+| --- | --- |
+| **RoamDial**（roamdial.com） | 全球目录的主力检索（搜索 / 分类 / 国家 / 随机）；其目录基于 **Radio Browser** 快照，并自行做 HTTPS 过滤与线路探测（`health.probeLatencyMs`）、提供 **ICY 实时曲目**。页面中英日三语署名与前端源码均写明「电台目录来自 Radio Browser · 地理数据来自 GeoNames」 |
+| **Radio Browser**（radio-browser.info） | 社区电台库直连检索（`/json/stations/search`），多镜像自动切换（`fi1` 可达优先，`all/de1/de2` 失败自动换下一个）；结果与 RoamDial 按「台名+国家」去重合并 |
+| **GeoNames** | `countryInfo.txt` + `cities15000.zip` → 离线 `world_geo.json`（252 个国家/地区、3,362 个城市，166 KB，随 APK 分发）；把关经纬度换算成国家/城市，供「我在哪里 / 听所在国」使用 |
+
+- **播放不转码、不代理**：播放前解析该台真实直连公开流（RoamDial `/api/stations/{id}` 的 `streams[]` 或 Radio Browser `url_resolved`），按 探测可用 → HTTPS → 非 HLS → 码率 → 编码 排序取最优、其余存为备用线路，交给现有 ExoPlayer（后台播放 / 四套主题 Hero / 通知控制台 / 真实频谱全部沿用）。
+- **加入频道簿**：结果行「＋收藏」将全球台解析并写入「自定义」同时加入收藏，之后可改频率、体检、重新配置、导出备份；同流地址已存在时只补收藏不重复添加。
+- **定位联动**：本地页定位成功后同步换算 GeoNames 国家/城市；海外 IP 时用 `ipwho.is` 经纬度 + GeoNames 最近城市识别所在国，顶部显示「我在：国家 · 城市」并可一键「听所在国」。
+- **实时曲目**：播放 RoamDial 电台时每 20 秒刷新 ICY 曲目并显示在结果区顶部（Radio Browser 无 ICY 接口）。
+- 全球电台的 `prov` 存 ISO 国家码，收藏 / 最近播放 / 通知里由国家名正常显示；国内 719 台的逻辑完全不变。
+- **数据来源可复现**：`python tools/build_world_geo.py`（GeoNames，首次下载缓存到 `tools/.world_cache/`）。
+
+### 3. 自定义 m3u8 等链接
 - 「自定义」页：添加电台（名称、主地址、多条备用地址、分类、地区、城市、频率标注）；支持粘贴含 `#EXTINF` 的 M3U/M3U8 文本批量导入。
 - 内置电台也可"重新配置"（名称 / 地址 / 备用地址 / 分类），作为本地覆盖，随时可"恢复内置默认配置"。
 - 播放时最多顺序尝试 4 条候选（主地址 + 备用），失败自动顺延；缓冲超过 14 秒看门狗自动换下一条。
 
-### 3. 定位自动筛选本地省市级电台
+### 4. 定位自动筛选本地省市级电台
 - 首次启动静默 IP 定位并筛好本地电台；点击头部「定位」胶囊：系统定位（LocationManager，无 Google 依赖）→ 失败回退 3 个 IP 接口 → 再失败可手动选省。
 - 离线匹配：31 省外包矩形（小面积优先）+ 省内最近城市（>170km 不判市）。
 
-### 4. 一键体检 · 失效电台重新配置
+### 5. 一键体检 · 失效电台重新配置
 - 「管理 → 电台体检」或首页「管理」：并发 6 路探测当前列表 + 已标记失效的台；进度条实时显示。
 - 主线路失效但备用源可用 → 自动换源；全部不可用 → 自动隐藏并记入失效；之前失效的台复测可用 → 自动恢复。
 - 「失效电台 · 重新配置」面板：逐台可改名称 / 主地址 / 备用地址，单独「重测」，「保存并启用」立即恢复显示；也可删除或忽略；支持「重新测试全部 / 自动换源 / 全部忽略」。
 
-### 5. 实时频谱与首页卡片
+### 6. 实时频谱与首页卡片
 - 通过 Media3 `AudioProcessor` 旁路读取解码后的 PCM（不改动声音），1024 点 FFT 计算 16 个对数频段，带自动增益与平滑下落；暂停/停止时自动淡出归零。
 - Hero 实时波形、播放中的均衡条、首页「本地电台」横向大卡片的频谱条全部由真实声音驱动。
 
-### 6. 其它
+### 7. 其它
 - **常驻通知控制台**：`MediaSessionService` + 自定义 `MediaNotification.Provider`，四套主题各一套 RemoteViews 布局；显示频率 / 波段 / 电台名 / 当前状态 + 上一个 / 播放暂停 / 下一个；应用退到后台时也能切台（VM 在场走完整逻辑，VM 被销毁时用持久化的本地队列兜底）。
 - **睡眠定时**（15/30/60/90 分钟，最后 15 秒渐隐）、最近播放（20 条）、收藏。
 - **备份**：JSON 导出（剪贴板）/ 粘贴导入 / 恢复初始电台库。
@@ -93,7 +110,10 @@ WangLuoDianTai/
 │  ├─ theme/LauncherIcons.kt       # 主题图标切换（activity-alias 启停）
 │  ├─ data/Models.kt …             # 电台模型、内置库解析、本地持久化（新增 theme 字段）
 │  ├─ data/StationFormat.kt        # 频率/波段/副标题格式化（UI、通知、队列共用）
-│  ├─ geo/GeoLocator.kt            # 系统定位 + IP 兜底
+│  ├─ data/GlobalModels.kt         # 全球电台模型 / 分类映射 / 国旗与时延展示
+│  ├─ data/GlobalApi.kt            # RoamDial + Radio Browser 多镜像 + 合并去重 + 解析可播线路
+│  ├─ data/WorldGeo.kt             # GeoNames 离线国家/城市库（经纬度 → 国家/城市）
+│  ├─ geo/GeoLocator.kt            # 系统定位 + IP 兜底 + 海外位置（ipwho.is + GeoNames）
 │  ├─ probe/LinkProbe.kt           # 单流探测
 │  ├─ player/PlaybackService.kt    # MediaSessionService（注册主题通知提供器）
 │  ├─ player/ThemedNotificationProvider.kt  # 四套通知控制台布局/配色与按钮动作
@@ -101,10 +121,11 @@ WangLuoDianTai/
 │  ├─ player/NotifyActionReceiver.kt
 │  ├─ vm/RadioViewModel.kt         # 业务逻辑 + 主题切换 + 本地队列 + 播放元数据
 │  └─ ui/
-│     ├─ Glyphs.kt                 # Canvas 手绘图标（导航/播放/操作菜单等 21 个）
+│     ├─ Glyphs.kt                 # Canvas 手绘图标（导航/播放/操作菜单等 22 个，含地球）
 │     ├─ Components.kt             # 主题背景、卡片、芯片、按钮、输入框、音量条、波形、电台行、提示条
 │     ├─ HeroPlayer.kt             # 四套主题 Hero 播放器（INK/GLASS/SIGNAL/HALO）
-│     ├─ Screens.kt                # 首页/全部/收藏/自定义/管理页、主题选择卡、四套底部导航
+│     ├─ Screens.kt                # 首页/全部/收藏/自定义/管理页、主题选择卡、五套底部导航
+│     ├─ GlobalPage.kt             # 「全球」页：搜索/分类/国家选择/随机调台/加入频道簿
 │     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
 ├─ app/src/main/java/com/chunlei/radio/
 │  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动）
@@ -117,6 +138,7 @@ WangLuoDianTai/
 │  └─ values/ themes / colors / strings
 ├─ tools/
 │  ├─ build_dataset.py             # 合并开源电台清单 → assets/stations.json（--probe 实测）
+│  ├─ build_world_geo.py           # GeoNames → assets/world_geo.json（国家/城市，离线）
 │  ├─ make_icons.py                # 四套主题图标（SDF 抗锯齿，纯标准库生成 PNG）
 │  ├─ gen_notif_res.py             # 生成通知控制台的 drawable / layout / 矢量图标
 │  └─ raw/                         # 开源清单快照
@@ -144,7 +166,9 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 五、数据来源
 
-`tools/raw/` 保存合并快照：LX04-Radio `stations.json`（304 台实测）、reysc/M3U8 `museradio.m3u`（大陆 589 条）、Gitee 开源 `radio.m3u` 合集、jiexiang-radio `china-radio.m3u`。统一名称 → 推断省/市/分类 → 去重合并 → 实测线路排序（719 台 / 32 省 / 163 城）。
+**全球电台**：RoamDial 目录 API（其目录源自 Radio Browser 快照，RoamDial 自做 HTTPS 过滤 / 线路探测 / ICY 曲目）＋ Radio Browser（radio-browser.info 多镜像）直连检索 ＋ GeoNames（`countryInfo.txt` / `cities15000`，CC BY 4.0）离线国家与城市库，用 `python tools/build_world_geo.py` 生成 `assets/world_geo.json`。
+
+**国内电台**：`tools/raw/` 保存合并快照：LX04-Radio `stations.json`（304 台实测）、reysc/M3U8 `museradio.m3u`（大陆 589 条）、Gitee 开源 `radio.m3u` 合集、jiexiang-radio `china-radio.m3u`。统一名称 → 推断省/市/分类 → 去重合并 → 实测线路排序（719 台 / 32 省 / 163 城）。
 
 ---
 
@@ -157,3 +181,5 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 5. 常驻通知在用户关闭通知权限（Android 13+）或系统限制后台时可能不可见/被回收。
 6. IP 定位依赖第三方接口；失败时手动选省即可。
 7. `previews/` 下的预览图是 390dp 宽的 HTML 渲染稿；实机已按屏宽等比缩放还原，但系统字体与 Compose 渲染仍会有细微差异。
+8. 「全球」页依赖第三方公开接口：RoamDial（目录 / 探测 / ICY）、Radio Browser（多镜像，当前网络下 `fi1` 可达）、`ipwho.is`（海外定位）。任一不可达时页面会提示并自动降级到另一数据源；国内 719 台与本地播放不依赖这些接口。
+9. 全球电台的节目与流版权归各广播机构；App 只做直连播放，不转存、不转码、不代理。

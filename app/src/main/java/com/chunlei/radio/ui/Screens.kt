@@ -874,6 +874,7 @@ private data class NavItem(val key: String, val label: String, val glyph: GlyphK
 private val NAV_ITEMS = listOf(
     NavItem("local", "本地", GlyphKind.PIN),
     NavItem("all", "全部", GlyphKind.GRID),
+    NavItem("global", "全球", GlyphKind.GLOBE),
     NavItem("fav", "收藏", GlyphKind.HEART),
     NavItem("custom", "自定义", GlyphKind.PLUS),
     NavItem("manage", "管理", GlyphKind.SLIDERS),

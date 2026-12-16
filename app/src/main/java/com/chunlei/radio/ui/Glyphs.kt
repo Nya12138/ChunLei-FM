@@ -18,7 +18,7 @@ import androidx.compose.ui.unit.dp
 /** 轻量矢量图标（24 单位画布，Canvas 手绘，不依赖图标库） */
 enum class GlyphKind {
     PIN, GRID, HEART, PLUS, SLIDERS, SEARCH, CLOSE, CHECK, TRASH, EDIT, COPY, REFRESH,
-    PLAY, PAUSE, PREV, NEXT, MORE, BOOKMARK, WAVE, EYE_OFF, BAN,
+    PLAY, PAUSE, PREV, NEXT, MORE, BOOKMARK, WAVE, EYE_OFF, BAN, GLOBE,
 }
 
 @Composable
@@ -159,6 +159,13 @@ fun Glyph(
             GlyphKind.BAN -> {
                 circ(12f, 12f, 8f)
                 ln(6.4f, 6.4f, 17.6f, 17.6f)
+            }
+            GlyphKind.GLOBE -> {
+                circ(12f, 12f, 8.6f)
+                drawOval(color, topLeft = Offset(7.4f * u, 3.4f * u), size = Size(9.2f * u, 17.2f * u), style = Stroke(sw))
+                ln(3.6f, 12f, 20.4f, 12f)
+                ln(5.3f, 7.8f, 18.7f, 7.8f)
+                ln(5.3f, 16.2f, 18.7f, 16.2f)
             }
         }
     }
