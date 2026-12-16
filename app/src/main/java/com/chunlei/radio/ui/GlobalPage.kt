@@ -70,6 +70,8 @@ fun GlobalPage(
 
     // 第一次进入自动加载（之后由搜索框 / 芯片触发）
     LaunchedEffect(Unit) {
+        // 先把全量目录备好（44,020 台，本地缓存），然后再出第一屏结果
+        vm.ensureCatalog()
         if (!g.loaded && !g.loading) vm.globalSearch(query, g.genre, g.country, g.city)
     }
     // 输入防抖；分类 / 国家切换由点击直接触发
@@ -106,15 +108,23 @@ fun GlobalPage(
             val title = when {
                 g.query.isNotBlank() -> "搜索「${g.query}」"
                 g.genre.isNotEmpty() || g.country.isNotEmpty() -> "全球筛选"
-                else -> "全球热门"
+                else -> "全球全部电台"
             }
             item(key = "sec") {
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     SectionHeader(
                         theme, title,
-                        sub = if (g.loading) "正在搜索…" else "${g.stations.size} 台",
+                        sub = when {
+                            g.catalogLoading -> "正在准备全量目录…"
+                            g.loading -> "正在搜索…"
+                            g.catalogReady -> "${g.stations.size} / ${g.catalogSize} 台"
+                            else -> "${g.stations.size} 台"
+                        },
                         action = "刷新",
-                        onAction = { vm.globalSearch(query, g.genre, g.country, g.city) },
+                        onAction = {
+                            vm.ensureCatalog()
+                            vm.globalSearch(query, g.genre, g.country, g.city)
+                        },
                     )
                 }
             }
@@ -138,8 +148,16 @@ fun GlobalPage(
             if (g.stations.isEmpty()) {
                 item(key = "state") {
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        if (g.loading) {
-                            EmptyHintCard(theme, "正在搜索全球电台…", "正在查询主源 RoamDial，首次请求可能需要几秒。")
+                        if (g.loading || g.catalogLoading) {
+                            EmptyHintCard(
+                                theme,
+                                if (g.catalogLoading) "正在准备全量目录…" else "正在搜索全球电台…",
+                                if (g.catalogLoading) {
+                                    "首次使用会下载 RoamDial 全量快照（约 4.4 万台，含名称 / 流地址 / 国家 / 分类），之后从本地缓存秒开。"
+                                } else {
+                                    "正在查询主源 RoamDial，首次请求可能需要几秒。"
+                                },
+                            )
                         } else {
                             EmptyHintCard(
                                 theme, "暂时没有结果",
@@ -174,6 +192,26 @@ fun GlobalPage(
 
             item(key = "foot") {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    if (g.truncated) {
+                        // 命中台数超过一屏能渲染的量：给「继续加载」，而不是默默截断
+                        ThemedButton(
+                            theme,
+                            "继续加载（已显示 ${g.stations.size} 台）",
+                            Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.PLUS,
+                            height = 44.dp, onClick = { vm.globalLoadMore() },
+                        )
+                    } else {
+                        Text(
+                            "已显示全部 ${g.stations.size} 台。" +
+                                if (g.catalogReady) "（全量目录 ${g.catalogSize} 台，可按关键词 / 分类 / 国家缩小范围）" else "",
+                            color = theme.muted, fontSize = 10.5.sp, lineHeight = 16.sp,
+                        )
+                    }
+                }
+            }
+
+            item(key = "credit") {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     Text(
                         "数据源优先级：主源 RoamDial 全球目录（roamdial.com，目录基于 Radio Browser 快照并自行探测 / 提供 ICY 曲目，关键词为前缀匹配）；" +
                             "仅当主源无结果或连不上时，才自动切到备用源 Radio Browser 社区库（radio-browser.info 多镜像）；还可手动点「备用源补全」追加。地名与坐标来自 GeoNames。" +

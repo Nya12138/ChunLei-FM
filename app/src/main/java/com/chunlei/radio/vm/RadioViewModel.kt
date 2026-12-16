@@ -18,6 +18,7 @@ import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.DeadInfo
 import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.GlobalApi
+import com.chunlei.radio.data.GlobalCatalog
 import com.chunlei.radio.data.GlobalFmt
 import com.chunlei.radio.data.GlobalStation
 import com.chunlei.radio.data.GlobalState
@@ -1142,7 +1143,54 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 全球电台（RoamDial + Radio Browser + GeoNames）
 
+    /**
+     * 准备全量目录：先读本地缓存（秒开），没有或过期再下载解析 44,020 台。
+     * 完成后「全球」页就能列出全部电台，而不是被搜索接口的 25 条上限卡住。
+     */
+    fun ensureCatalog(force: Boolean = false) {
+        if (_ui.value.global.catalogLoading) return
+        if (!force && GlobalCatalog.isLoaded && GlobalCatalog.cacheFresh(application)) {
+            _ui.update {
+                it.copy(global = it.global.copy(catalogReady = true, catalogSize = GlobalCatalog.size, catalogBuiltAt = GlobalCatalog.snapshot))
+            }
+            return
+        }
+        if (!force && GlobalCatalog.loadCache(application)) {
+            _ui.update {
+                it.copy(global = it.global.copy(catalogReady = true, catalogSize = GlobalCatalog.size, catalogBuiltAt = GlobalCatalog.snapshot))
+            }
+            // 缓存较旧时后台静默更新，不打扰当前浏览
+            if (!GlobalCatalog.cacheFresh(application)) {
+                viewModelScope.launch { runCatching { GlobalCatalog.refresh(application) } }
+            }
+            return
+        }
+        _ui.update { it.copy(global = it.global.copy(catalogLoading = true, error = "")) }
+        viewModelScope.launch {
+            val r = runCatching { GlobalCatalog.refresh(application, force) }
+            r.onSuccess { n ->
+                _ui.update {
+                    it.copy(global = it.global.copy(catalogLoading = false, catalogReady = true, catalogSize = n, catalogBuiltAt = GlobalCatalog.snapshot))
+                }
+                messages.tryEmit("全球目录已就绪：$n 台（含国家/分类/流地址）")
+            }.onFailure { e ->
+                _ui.update {
+                    it.copy(global = it.global.copy(catalogLoading = false, error = "目录下载失败：" + GlobalApi.describeError(e)))
+                }
+            }
+        }
+    }
+
     /** 搜索全球电台：同时查 RoamDial（探测目录）与 Radio Browser（多镜像），按 台名+国家 去重合并 */
+    private companion object {
+        /** 首屏条数 / 每次「继续加载」的增量 */
+        const val PAGE_FIRST = 120
+        const val PAGE_STEP = 120
+    }
+
+    /** 当前结果在主源全量目录里的完整命中数（用于分页） */
+    private var catalogHits: List<GlobalStation> = emptyList()
+
     fun globalSearch(query: String, genre: String, country: String = "", city: String = "") {
         val seq = ++globalSeq
         _ui.update { it.copy(global = it.global.copy(query = query, genre = genre, country = country, city = city, loading = true, error = "")) }
@@ -1151,29 +1199,51 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val res = runCatching { GlobalApi.search(query, country, genre, city) }
             res.onSuccess { r ->
                 if (seq != globalSeq) return@onSuccess
+                // 主源全量目录命中：本地分页，先把前 PAGE_FIRST 台给界面
+                val fromCatalog = GlobalCatalog.isLoaded && r.note.startsWith("主源 RoamDial 全量目录")
+                catalogHits = if (fromCatalog) GlobalCatalog.search(query, genre, country, city, limit = 5000) else emptyList()
+                val first = if (fromCatalog) catalogHits.take(PAGE_FIRST) else r.stations
+                val truncated = fromCatalog && catalogHits.size > first.size
                 _ui.update { st ->
                     st.copy(
                         global = st.global.copy(
                             loading = false, loaded = true,
-                            stations = r.stations,
-                            sourceNote = r.note,
-                            error = if (r.stations.isEmpty()) "没有找到匹配的电台，换个关键词或筛选条件试试" else "",
+                            stations = first,
+                            sourceNote = if (fromCatalog) {
+                                "主源 RoamDial 全量目录 ${GlobalCatalog.size} 台 · 命中 ${catalogHits.size} 台"
+                            } else r.note,
+                            truncated = truncated,
+                            catalogReady = GlobalCatalog.isLoaded,
+                            catalogSize = GlobalCatalog.size,
+                            error = if (first.isEmpty()) "没有找到匹配的电台，换个关键词或筛选条件试试" else "",
                         )
                     )
                 }
             }.onFailure { e ->
                 if (seq != globalSeq) return@onFailure
+                catalogHits = emptyList()
                 _ui.update { st ->
                     st.copy(
                         global = st.global.copy(
                             loading = false, loaded = true,
-                            stations = emptyList(), sourceNote = "",
+                            stations = emptyList(), sourceNote = "", truncated = false,
                             error = GlobalApi.describeError(e),
                         )
                     )
                 }
             }
         }
+    }
+
+    /** 「继续加载」：从全量目录的命中结果里再取一批 */
+    fun globalLoadMore() {
+        val cur = _ui.value.global
+        if (cur.stations.size >= catalogHits.size) {
+            _ui.update { it.copy(global = it.global.copy(truncated = false)) }
+            return
+        }
+        val next = catalogHits.take(cur.stations.size + PAGE_STEP)
+        _ui.update { it.copy(global = it.global.copy(stations = next, truncated = next.size < catalogHits.size)) }
     }
 
     /**

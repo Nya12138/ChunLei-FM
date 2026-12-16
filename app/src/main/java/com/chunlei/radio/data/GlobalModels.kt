@@ -66,6 +66,16 @@ data class GlobalState(
     val resolvingId: String = "",
     val nowTitle: String = "",
     val nowStationId: String = "",
+    /** 全量目录是否已就绪（44,020 台本地缓存） */
+    val catalogReady: Boolean = false,
+    /** 目录里的总台数 */
+    val catalogSize: Int = 0,
+    /** 正在下载/解析全量目录 */
+    val catalogLoading: Boolean = false,
+    /** 目录快照时间 */
+    val catalogBuiltAt: String = "",
+    /** 当前结果是否被截断（避免一次渲染几万行） */
+    val truncated: Boolean = false,
 )
 
 data class GlobalSearchResult(

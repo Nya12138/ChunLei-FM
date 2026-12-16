@@ -257,15 +257,23 @@ object RadioBrowserApi {
 object GlobalApi {
 
     /**
-     * 检索优先级（严格主备，不混排）：
-     *   1) 只问 RoamDial（主源：Radio Browser 快照 + 真实探测 / ICY）。
-     *   2) 主源抛异常（超时 / DNS / 5xx）→ 切 Radio Browser 多镜像。
-     *   3) 主源返回 0 条（这个词它确实没有）→ 再问一次 Radio Browser 补全。
-     * 绝不再把两源结果混在同一份列表里（那样就不是「主源」了）。
+     * 检索：
+     *   0) 有全量目录时先查本地目录（44,020 台，不受接口 25 条限制）。
+     *   1) 本地没命中 → 问 RoamDial 搜索接口（最多 25 条，属于「精确补充」）。
+     *   2) 主源连不上且本地目录也没有 → 才切 Radio Browser 备用源。
+     * 都拿不到才报错。
      */
     suspend fun search(
         query: String, country: String, genre: String, city: String, language: String = "",
     ): GlobalSearchResult = coroutineScope {
+        // 0) 全量目录（本地已缓存）
+        if (GlobalCatalog.isLoaded) {
+            val local = GlobalCatalog.search(query, genre, country, city, limit = 5000)
+            if (local.isNotEmpty()) {
+                val note = "主源 RoamDial 全量目录 ${GlobalCatalog.size} 台 · 命中 ${local.size} 台"
+                return@coroutineScope GlobalSearchResult(local, note)
+            }
+        }
         val rd = runCatching { RoamDialApi.search(query, country, genre, city, language, 25) }
         val rdList = rd.getOrNull()?.let { dedupeInOrder(it) }.orEmpty()
         if (rd.isSuccess && rdList.isNotEmpty()) {
@@ -352,14 +360,16 @@ object GlobalApi {
 
     /** 解析出可播放线路并转成春雷通用的 Station */
     suspend fun toPlayable(gs: GlobalStation): Station {
-        val streams: List<GlobalStream> = if (gs.source == "rb") {
-            if (gs.urlResolved.isBlank()) throw IOException("该电台没有可用流地址")
+        val streams: List<GlobalStream> = if (gs.urlResolved.isNotBlank()) {
+            // 全量目录 / Radio Browser 结果自带流地址，直接用，不再多发一次请求
             listOf(
                 GlobalStream(
                     url = gs.urlResolved, codec = gs.codec, br = gs.bitrate, hls = gs.hls,
                     https = gs.urlResolved.startsWith("https://"), ok = true, ms = 0,
                 )
             )
+        } else if (gs.source == "rb") {
+            throw IOException("该电台没有可用流地址")
         } else {
             RoamDialApi.streams(gs.id)
         }
