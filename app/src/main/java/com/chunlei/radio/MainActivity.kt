@@ -1,0 +1,398 @@
+package com.chunlei.radio
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import com.chunlei.radio.data.Cats
+import com.chunlei.radio.data.Station
+import com.chunlei.radio.theme.AppThemes
+import com.chunlei.radio.theme.LocalAppTheme
+import com.chunlei.radio.ui.ActionSheet
+import com.chunlei.radio.ui.AllPage
+import com.chunlei.radio.ui.AppBackground
+import com.chunlei.radio.ui.BottomNav
+import com.chunlei.radio.ui.ConfirmSheet
+import com.chunlei.radio.ui.CustomPage
+import com.chunlei.radio.ui.DeadSheet
+import com.chunlei.radio.ui.EditorSheet
+import com.chunlei.radio.ui.ExportSheet
+import com.chunlei.radio.ui.FreqSheet
+import com.chunlei.radio.ui.FavPage
+import com.chunlei.radio.ui.HomePage
+import com.chunlei.radio.ui.ImportSheet
+import com.chunlei.radio.ui.LocalGroups
+import com.chunlei.radio.ui.LocalSpectrum
+import com.chunlei.radio.ui.M3uImportSheet
+import com.chunlei.radio.ui.ManagePage
+import com.chunlei.radio.ui.PresetSheet
+import com.chunlei.radio.ui.rememberLiveSpectrum
+import com.chunlei.radio.ui.hardShadowLayer
+import com.chunlei.radio.vm.Playback
+import com.chunlei.radio.vm.RadioViewModel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+
+class MainActivity : ComponentActivity() {
+    private val vm: RadioViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        setContent {
+            // 以 390dp 宽为设计稿基准：窄屏（如 360dp）整体等比缩小还原预览比例，宽屏不放大；字体不随系统缩放
+            val baseDensity = LocalDensity.current
+            val config = LocalConfiguration.current
+            val scale = (config.screenWidthDp / 390f).coerceIn(0.78f, 1f)
+            CompositionLocalProvider(
+                LocalDensity provides Density(baseDensity.density * scale, fontScale = 1f)
+            ) {
+                val state by vm.ui.collectAsState()
+                val theme = remember(state.theme) { AppThemes.of(state.theme) }
+                val spectrum = rememberLiveSpectrum(active = state.playback == Playback.PLAYING)
+                CompositionLocalProvider(LocalAppTheme provides theme, LocalSpectrum provides spectrum) {
+                    AppRoot(vm)
+                }
+            }
+        }
+    }
+}
+
+private sealed interface Sheet {
+    data class Action(val st: Station) : Sheet
+    data class Editor(val target: Station?) : Sheet
+    data class Preset(val st: Station) : Sheet
+    data class Freq(val st: Station) : Sheet
+    data object Dead : Sheet
+    data object Export : Sheet
+    data object Import : Sheet
+    data object ImportM3u : Sheet
+    data object ResetConfirm : Sheet
+}
+
+@Composable
+fun AppRoot(vm: RadioViewModel) {
+    val state by vm.ui.collectAsState()
+    val theme = remember(state.theme) { AppThemes.of(state.theme) }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val clipboard = LocalClipboardManager.current
+
+    // ---------------- 界面状态
+    // 上次界面位置（关闭重开恢复）：标签 / 首页快捷芯片 / 本地页与卡片行滚动位置
+    val savedUi = remember { vm.savedUi() }
+    var tab by rememberSaveable { mutableStateOf(savedUi.tab) }
+    var homeChip by rememberSaveable { mutableStateOf(savedUi.chip) }
+    var provFilter by rememberSaveable { mutableStateOf("all") }
+    var cityFilter by rememberSaveable { mutableStateOf("") }
+    var catFilter by rememberSaveable { mutableStateOf("all") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var limit by rememberSaveable { mutableIntStateOf(120) }
+    var sheet by remember { mutableStateOf<Sheet?>(null) }
+    var toast by remember { mutableStateOf<String?>(null) }
+
+    // 状态栏 / 导航栏图标明暗随主题
+    LaunchedEffect(theme.id) {
+        val w = (context as? Activity)?.window ?: return@LaunchedEffect
+        val c = WindowCompat.getInsetsController(w, view)
+        c.isAppearanceLightStatusBars = !theme.dark
+        c.isAppearanceLightNavigationBars = !theme.dark
+    }
+
+    // VM 消息 → toast
+    LaunchedEffect(Unit) {
+        vm.messages.collect { msg -> toast = msg }
+    }
+
+    // ---------------- 权限
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        vm.locate()
+    }
+    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val ensureNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+    LaunchedEffect(state.playback) {
+        if (state.playback == Playback.LOADING || state.playback == Playback.PLAYING) ensureNotificationPermission()
+    }
+    val onLocate: () -> Unit = {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        } else {
+            vm.locate()
+        }
+    }
+
+    // ---------------- 派生列表
+    val provNameMap = remember(state.provs) { state.provs.associate { it.id to it.name } }
+    val provOrder = state.provOrder
+
+    val localGroups: LocalGroups = remember(state.visible, state.geo, state.provs) {
+        val g = state.geo
+        if (g == null) {
+            LocalGroups(hasGeo = false)
+        } else {
+            val v = state.visible
+            val cityList = if (g.city.isNotBlank()) v.filter { it.prov == g.prov && it.city == g.city }.sortedBy { it.name } else emptyList()
+            val provList = v.filter { it.prov == g.prov && it.city.isBlank() }.sortedBy { it.name }
+            val national = v.filter { it.prov == "cn" }.sortedBy { it.name }
+            LocalGroups(
+                hasGeo = true,
+                provName = provNameMap[g.prov] ?: "",
+                cityName = g.city,
+                srcLabel = vm.locSrcLabel(g.src),
+                city = cityList,
+                province = provList,
+                national = national,
+            )
+        }
+    }
+
+    val allFiltered: List<Station> = remember(state.visible, provFilter, cityFilter, catFilter, query) {
+        val q = query.trim().lowercase()
+        state.visible.filter { st ->
+            (provFilter == "all" || st.prov == provFilter) &&
+                (cityFilter.isEmpty() || st.city == cityFilter) &&
+                (catFilter == "all" || st.cat == catFilter) &&
+                (
+                    q.isEmpty() || st.name.lowercase().contains(q) || st.freq.lowercase().contains(q) ||
+                        st.city.lowercase().contains(q) || (provNameMap[st.prov] ?: "").contains(q) ||
+                        Cats.label(st.cat).contains(q)
+                    )
+        }.sortedWith(compareBy<Station>({ provOrder[it.prov] ?: 99 }, { if (it.city.isBlank()) "0" else it.city }, { it.name }))
+    }
+    val shownAll = allFiltered.take(limit)
+    val favList = remember(state.visible, state.favs) {
+        state.favs.mapNotNull { id -> state.visible.firstOrNull { it.id == id } }
+    }
+    val recentList = remember(state.visible, state.recent) {
+        state.recent.mapNotNull { id -> state.visible.firstOrNull { it.id == id } }
+    }
+    val customList = remember(state.visible) { state.visible.filter { it.custom } }
+    val navBadges = remember(state.favs.size, state.custom.size, state.dead.size) {
+        mapOf("fav" to state.favs.size, "custom" to state.custom.size, "manage" to state.dead.size)
+    }
+
+    // 本地页的纵向滚动位置与「本地电台」卡片行的横向滚动位置提升到这里保存：
+    // 切到其他标签页再切回来时，这一栏的位置保持不变（不回到开头）。
+    val homeListState = rememberLazyListState(savedUi.listIndex, savedUi.listOffset)
+    val homeCardsState = rememberLazyListState(savedUi.cardsIndex, savedUi.cardsOffset)
+
+    // 滚动 / 切页 / 换芯片后延迟 220ms 落盘；关闭 App 重开后按上次位置还原
+    LaunchedEffect(homeListState, homeCardsState) {
+        snapshotFlow {
+            listOf(
+                tab, homeChip,
+                homeListState.firstVisibleItemIndex, homeListState.firstVisibleItemScrollOffset,
+                homeCardsState.firstVisibleItemIndex, homeCardsState.firstVisibleItemScrollOffset,
+            )
+        }.collectLatest { v ->
+            delay(220)
+            vm.persistUiPosition(
+                v[0] as String, v[1] as String,
+                v[2] as Int, v[3] as Int, v[4] as Int, v[5] as Int,
+            )
+        }
+    }
+
+    // 返回键：先关弹层，再回「本地」标签
+    BackHandler(enabled = sheet != null || tab != "local") {
+        if (sheet != null) sheet = null else tab = "local"
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        AppBackground(theme, Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize()) {
+                // 页面内容
+                Box(Modifier.fillMaxWidth().weight(1f).statusBarsPadding()) {
+                    when (tab) {
+                        "local" -> HomePage(
+                            theme = theme, state = state, vm = vm, groups = localGroups,
+                            chip = homeChip, onChip = { homeChip = it },
+                            onLocate = onLocate,
+                            onPickProvince = { prov -> vm.setGeoManual(prov) },
+                            onOpenAll = { tab = "all" },
+                            onOpenSearch = { tab = "all" },
+                            onMore = { sheet = Sheet.Action(it) },
+                            onEditFreq = { sheet = Sheet.Freq(it) },
+                            listState = homeListState,
+                            cardsState = homeCardsState,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        "all" -> AllPage(
+                            theme = theme, state = state, vm = vm, list = shownAll,
+                            provFilter = provFilter, onProvFilter = { provFilter = it; cityFilter = ""; limit = 120 },
+                            cityFilter = cityFilter, onCityFilter = { cityFilter = it; limit = 120 },
+                            catFilter = catFilter, onCatFilter = { catFilter = it; limit = 120 },
+                            query = query, onQuery = { query = it; limit = 120 },
+                            hasMore = allFiltered.size > shownAll.size,
+                            onShowMore = { limit += 240 },
+                            onMore = { sheet = Sheet.Action(it) },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        "fav" -> FavPage(
+                            theme = theme, state = state, vm = vm, recent = recentList, favs = favList,
+                            onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
+                        )
+                        "custom" -> CustomPage(
+                            theme = theme, state = state, vm = vm, list = customList,
+                            onAdd = { sheet = Sheet.Editor(null) },
+                            onImport = { sheet = Sheet.ImportM3u },
+                            onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
+                        )
+                        else -> ManagePage(
+                            theme = theme, state = state, vm = vm,
+                            onOpenDead = { sheet = Sheet.Dead },
+                            onBackup = { sheet = Sheet.Export },
+                            onRestoreBackup = { sheet = Sheet.Import },
+                            onResetLib = { sheet = Sheet.ResetConfirm },
+                            onCopyQq = {
+                                clipboard.setText(AnnotatedString("2512246855"))
+                                toast = "已复制作者 QQ：2512246855"
+                            },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                // 底部导航
+                Box(
+                    Modifier.fillMaxWidth().navigationBarsPadding()
+                        .padding(bottom = if (theme.isGlass) 10.dp else 0.dp, top = if (theme.isGlass) 6.dp else 0.dp),
+                ) {
+                    BottomNav(theme, tab, { tab = it }, navBadges, Modifier.fillMaxWidth())
+                }
+            }
+        }
+
+        // ======================= 弹层 =======================
+        if (sheet != null) {
+            Box(
+                Modifier.matchParentSize().background(theme.sheetScrim)
+                    .pointerInput(Unit) { detectTapGestures { sheet = null } }
+            )
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().navigationBarsPadding()
+                    .pointerInput(Unit) { detectTapGestures { } }
+            ) {
+                when (val s = sheet) {
+                    is Sheet.Action -> ActionSheet(
+                        theme, vm, state, s.st,
+                        onDismiss = { sheet = null },
+                        onEdit = { sheet = Sheet.Editor(it) },
+                        onPreset = { sheet = Sheet.Preset(it) },
+                        onEditFreq = { sheet = Sheet.Freq(it) },
+                        onToast = { toast = it },
+                        onCopy = { clipboard.setText(AnnotatedString(it)) },
+                    )
+                    is Sheet.Editor -> EditorSheet(theme, vm, state, s.target, onDismiss = { sheet = null }, onToast = { toast = it })
+                    is Sheet.Preset -> PresetSheet(theme, vm, state, s.st, onDismiss = { sheet = null })
+                    is Sheet.Freq -> FreqSheet(theme, vm, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
+                    Sheet.Dead -> DeadSheet(theme, vm, state, onDismiss = { sheet = null }, onToast = { toast = it })
+                    Sheet.Export -> ExportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onCopy = { clipboard.setText(AnnotatedString(it)) })
+                    Sheet.Import -> ImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onPaste = { clipboard.getText()?.text })
+                    Sheet.ImportM3u -> M3uImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
+                    Sheet.ResetConfirm -> ConfirmSheet(
+                        theme, "恢复初始电台库",
+                        "会清空收藏、预设、隐藏 / 删除、自定义电台以及所有线路修改和失效记录，且无法撤销。",
+                        "确认恢复", danger = true,
+                        onConfirm = { vm.resetLibrary() }, onDismiss = { sheet = null },
+                    )
+                    null -> Unit
+                }
+            }
+        }
+
+        // ======================= Toast =======================
+        val tmsg = toast
+        if (tmsg != null) {
+            LaunchedEffect(tmsg) {
+                delay(2600)
+                if (toast == tmsg) toast = null
+            }
+            Box(
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding()
+                    .padding(bottom = 92.dp, start = 24.dp, end = 24.dp),
+            ) {
+                Box(
+                    Modifier
+                        .then(if (theme.isSignal) Modifier.hardShadowLayer(theme, 22.dp, 3.dp) else Modifier)
+                        .clip(RoundedCornerShape(50))
+                        .background(if (theme.isSignal) Color.White else if (theme.isGlass) Color(0xF21E1B2E) else Color(0xF2101520))
+                        .then(
+                            when {
+                                theme.isSignal -> Modifier.border(2.dp, theme.ink, RoundedCornerShape(50))
+                                theme.isHalo -> Modifier.border(1.dp, Color(0x404C8DFF), RoundedCornerShape(50))
+                                else -> Modifier
+                            }
+                        )
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        tmsg, color = if (theme.isSignal) theme.ink else Color(0xFFFFE9C4),
+                        fontSize = 12.5.sp, lineHeight = 18.sp, textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+    }
+}

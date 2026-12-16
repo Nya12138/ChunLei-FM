@@ -1,0 +1,124 @@
+package com.chunlei.radio.data
+
+/** 电台（内置或自定义） */
+data class Station(
+    val id: String,
+    val name: String,
+    val prov: String,
+    val city: String,
+    val cat: String,
+    val url: String,
+    val alts: List<String> = emptyList(),
+    val src: String = "",
+    val freq: String = "",
+    val builtin: Boolean = true,
+    val custom: Boolean = false,
+    /** 本地覆盖（重新配置过线路/名称） */
+    val edited: Boolean = false,
+    /** 采集源标记为真机实测可播 */
+    val verified: Boolean = false,
+) {
+    /** 全部候选线路：主线路在前，最多 4 条 */
+    val candidates: List<String>
+        get() = (listOf(url) + alts)
+            .map { it.trim() }
+            .filter { it.startsWith("http://") || it.startsWith("https://") }
+            .distinct()
+            .take(4)
+}
+
+data class CityCoord(val name: String, val lon: Double, val lat: Double)
+
+data class Province(
+    val id: String,
+    val name: String,
+    val bbox: FloatArray?,
+    val cities: List<CityCoord>,
+)
+
+/** 定位结果：src = gps / ip / manual */
+data class GeoLoc(
+    val prov: String,
+    val city: String = "",
+    val lat: Double? = null,
+    val lon: Double? = null,
+    val src: String = "gps",
+)
+
+/** 失效记录 */
+data class DeadInfo(val at: Long, val url: String = "", val note: String = "")
+
+/** 对内置电台的本地重新配置（覆盖内置值） */
+data class Override(
+    val url: String? = null,
+    val alts: List<String>? = null,
+    val name: String? = null,
+    val cat: String? = null,
+    /** 频率：null=继承内置默认；""=用户显式清除频点；"FM100.4" / "AM846"=用户自设频点 */
+    val freq: String? = null,
+)
+
+/** 上次界面位置（关闭重开恢复）：所在标签、首页快捷芯片、本地页纵向与卡片行横向滚动位置 */
+data class SavedUi(
+    val tab: String = "local",
+    val chip: String = "all",
+    val listIndex: Int = 0,
+    val listOffset: Int = 0,
+    val cardsIndex: Int = 0,
+    val cardsOffset: Int = 0,
+)
+
+/** 一次体检的结果摘要 */
+data class ScanSummary(val at: Long, val total: Int, val dead: Int, val skipped: Int)
+
+object Cats {
+    val labels: LinkedHashMap<String, String> = linkedMapOf(
+        "news" to "新闻综合",
+        "traffic" to "交通",
+        "music" to "音乐",
+        "econ" to "经济",
+        "culture" to "文艺曲艺",
+        "life" to "生活都市",
+        "rural" to "乡村",
+        "ethnic" to "民族语言",
+        "sports" to "体育",
+        "edu" to "教育少儿",
+        "foreign" to "国际外语",
+        "other" to "其他",
+    )
+    val order: List<String> = labels.keys.toList()
+    fun label(code: String): String = labels[code] ?: "其他"
+    /** 编辑表单里可选的分类（含“未分类”之外的常见项） */
+    val formOptions: List<Pair<String, String>> = labels.map { it.key to it.value }
+}
+
+object GeoMath {
+    fun haversine(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val r = 6371.0
+        val dLat = Math.toRadians(lat2 - lat1)
+        val dLon = Math.toRadians(lon2 - lon1)
+        val a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+            Math.cos(Math.toRadians(lat1)) * Math.cos(Math.toRadians(lat2)) *
+            Math.sin(dLon / 2) * Math.sin(dLon / 2)
+        return 2 * r * Math.asin(Math.sqrt(a))
+    }
+}
+
+/**
+ * 解析一个电台的“刻度位置”（MHz）：
+ * 优先取真实 FM 频率；没有的话用 id 哈希派生一个稳定的虚拟刻度（87.5–108.5），
+ * 保证每个台在刻度盘上有固定的位置。
+ */
+fun Station.dialFreq(): Float {
+    val m = Regex("FM\\s*(\\d{2,3}(?:\\.\\d)?)", RegexOption.IGNORE_CASE).find(freq)
+    val f = m?.groupValues?.get(1)?.toFloatOrNull()
+    if (f != null && f in 87.5f..108.5f) return f
+    var h = 7
+    for (ch in id) h = (h * 31 + ch.code) % 9973
+    return 87.5f + (h % 2100) / 100f
+}
+
+fun Station.hasRealFreq(): Boolean {
+    val f = Regex("FM\\s*(\\d{2,3}(?:\\.\\d)?)", RegexOption.IGNORE_CASE).find(freq)?.groupValues?.get(1)?.toFloatOrNull()
+    return f != null && f in 87.5f..108.5f
+}

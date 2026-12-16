@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Concept 4 — HALO 光环调频</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:390px;height:844px;overflow:hidden}
+body{font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;background:#05060A;color:#F4F6FB;padding:0 18px;position:relative}
+body::before{content:"";position:absolute;left:50%;top:44px;width:420px;height:420px;transform:translateX(-50%);border-radius:50%;background:radial-gradient(circle,rgba(76,141,255,.22),rgba(179,107,255,.10) 42%,transparent 68%);filter:blur(10px);pointer-events:none}
+.num{font-family:"Bahnschrift","DIN Alternate","Segoe UI",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0}
+.wrap{position:relative;z-index:1}
+.sb{height:44px;display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;color:#9BA3B8}
+.sb .r{display:flex;align-items:center;gap:6px}
+.sb .sig{display:flex;gap:2px;align-items:flex-end;height:10px}
+.sb .sig i{width:3px;background:#9BA3B8;border-radius:1px}
+/* header */
+.top{height:40px;display:flex;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:8px}
+.halo{width:26px;height:26px;border-radius:50%;background:conic-gradient(from 210deg,#27E1C1,#4C8DFF,#B36BFF,#FF5FA2,#27E1C1);display:flex;align-items:center;justify-content:center;box-shadow:0 0 18px rgba(76,141,255,.55)}
+.halo i{width:12px;height:12px;border-radius:50%;background:#05060A;display:block}
+.brand b{font-size:15px;font-weight:800;letter-spacing:2px;background:linear-gradient(90deg,#27E1C1,#4C8DFF,#B36BFF,#FF5FA2);-webkit-background-clip:text;background-clip:text;color:transparent}
+.brand small{font-size:10px;color:#7A8296;letter-spacing:1.5px;font-weight:600;margin-left:2px}
+.loc{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:600;color:#C7CEDD;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.03);border-radius:99px;padding:6px 11px}
+.loc i{width:6px;height:6px;border-radius:50%;background:#27E1C1;box-shadow:0 0 8px #27E1C1}
+/* dial */
+.dial{position:relative;width:246px;height:246px;margin:18px auto 0}
+.ring{position:absolute;inset:0;border-radius:50%;background:conic-gradient(from 200deg,#27E1C1 0deg,#4C8DFF 95deg,#B36BFF 190deg,#FF5FA2 265deg,rgba(255,255,255,.06) 300deg,rgba(255,255,255,.06) 360deg);filter:drop-shadow(0 0 22px rgba(76,141,255,.42));
+  -webkit-mask:radial-gradient(circle, transparent 0 108px, #000 109px 121px, transparent 122px);
+  mask:radial-gradient(circle, transparent 0 108px, #000 109px 121px, transparent 122px)}
+.ring-ticks{position:absolute;inset:0;border-radius:50%;
+  background:repeating-conic-gradient(rgba(255,255,255,.34) 0deg .7deg, transparent .7deg 6deg);
+  -webkit-mask:radial-gradient(circle, transparent 0 123px, #000 124px 130px, transparent 131px);
+  mask:radial-gradient(circle, transparent 0 123px, #000 124px 130px, transparent 131px)}
+.knobdot{position:absolute;left:50%;top:50%;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:#fff;box-shadow:0 0 0 5px rgba(76,141,255,.35), 0 0 18px rgba(255,255,255,.8);transform:rotate(58deg) translateY(-115px)}
+.core{position:absolute;inset:24px;border-radius:50%;background:radial-gradient(circle at 50% 28%,#141A2A 0%,#0A0D15 62%,#07090F 100%);box-shadow:inset 0 0 0 1px rgba(255,255,255,.07), inset 0 20px 40px rgba(76,141,255,.10);display:flex;flex-direction:column;align-items:center;justify-content:center}
+.band{font-size:10px;font-weight:800;letter-spacing:2.4px;color:#8FB4FF;border:1px solid rgba(79,141,255,.45);border-radius:99px;padding:3px 9px}
+.freq{font-size:56px;font-weight:700;letter-spacing:-2px;line-height:1.05;margin-top:7px;background:linear-gradient(180deg,#FFFFFF,#BFD2FF);-webkit-background-clip:text;background-clip:text;color:transparent}
+.core h2{font-size:15.5px;font-weight:700;letter-spacing:.6px;margin-top:2px}
+.core p{font-size:11px;color:#7A8296;margin-top:4px;letter-spacing:.4px}
+.minibars{display:flex;align-items:flex-end;gap:2.5px;height:14px;margin-top:9px}
+.minibars i{width:2.5px;border-radius:1px;background:linear-gradient(180deg,#27E1C1,#4C8DFF);display:block}
+/* controls */
+.ctrl{display:flex;align-items:center;justify-content:center;gap:18px;margin-top:14px}
+.cbtn{width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.10);background:rgba(255,255,255,.035);display:flex;align-items:center;justify-content:center}
+.cbtn svg{width:15px;height:15px;fill:#C7CEDD}
+.cbtn.heart{color:#FF5FA2;font-size:18px}
+.play{width:68px;height:68px;border-radius:50%;background:linear-gradient(135deg,#27E1C1,#4C8DFF 40%,#B36BFF 72%,#FF5FA2);display:flex;align-items:center;justify-content:center;box-shadow:0 0 30px rgba(76,141,255,.55), 0 10px 30px rgba(255,95,162,.25)}
+.pause{display:flex;gap:6px}
+.pause i{width:5.5px;height:21px;border-radius:2px;background:#06070C}
+.vol{display:flex;align-items:center;gap:10px;margin:14px 26px 0;font-size:10px;color:#6B7280;letter-spacing:1.4px;font-weight:700}
+.vol .track{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.08);position:relative}
+.vol .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:linear-gradient(90deg,#27E1C1,#4C8DFF,#B36BFF)}
+.vol .track b{position:absolute;top:50%;width:11px;height:11px;border-radius:50%;background:#fff;transform:translate(-50%,-50%);box-shadow:0 0 10px rgba(76,141,255,.9)}
+.vol .num{color:#C7CEDD;font-size:11px;letter-spacing:0}
+/* chips */
+.chips{display:flex;gap:7px;margin-top:16px;overflow:hidden}
+.chip{flex:none;font-size:11.5px;font-weight:600;padding:7px 13px;border-radius:99px;color:#9BA3B8;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.03)}
+.chip.on{color:#06070C;background:linear-gradient(135deg,#27E1C1,#4C8DFF 60%,#B36BFF);border-color:transparent;font-weight:800;box-shadow:0 6px 18px rgba(76,141,255,.4)}
+/* section */
+.sec{display:flex;align-items:center;gap:8px;margin-top:13px}
+.sec h3{font-size:15px;font-weight:700;letter-spacing:.4px}
+.sec .cnt{font-size:11px;color:#6B7280}
+.sec .more{margin-left:auto;font-size:11.5px;font-weight:600;color:#8FB4FF}
+/* list */
+.list{margin-top:8px;border-radius:20px;background:#0B0E16;border:1px solid rgba(255,255,255,.06);overflow:hidden}
+.row{display:flex;align-items:center;gap:12px;padding:11px 13px;border-bottom:1px solid rgba(255,255,255,.05);position:relative}
+.row:last-child{border-bottom:0}
+.row.on::before{content:"";position:absolute;left:12px;right:12px;top:0;bottom:0;border-radius:14px;background:linear-gradient(90deg,rgba(76,141,255,.18),rgba(179,107,255,.05) 70%,transparent);pointer-events:none;z-index:0}
+.row>*{position:relative;z-index:1}
+.spec{width:4px;height:30px;border-radius:3px;flex:none}
+.s1{background:linear-gradient(180deg,#27E1C1,#4C8DFF)}
+.s2{background:linear-gradient(180deg,#4C8DFF,#B36BFF)}
+.s3{background:linear-gradient(180deg,#B36BFF,#FF5FA2)}
+.nm{flex:1;min-width:0}
+.nm b{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nm b .eq{display:inline-flex;align-items:flex-end;gap:2px;height:10px}
+.nm b .eq i{width:2.5px;border-radius:1px;background:#27E1C1;display:block}
+.nm small{display:block;font-size:11px;color:#6B7280;margin-top:2px}
+.fm{font-size:11px;font-weight:700;color:#C7CEDD;letter-spacing:.3px}
+.gh{font-size:15px;color:#5B6379}
+.gh.on{color:#FF5FA2}
+/* nav */
+.tabbar{position:absolute;left:0;right:0;bottom:0;height:70px;display:flex;align-items:center;justify-content:space-around;padding:0 12px 6px;background:linear-gradient(180deg,rgba(5,6,10,0),rgba(5,6,10,.97) 36%);z-index:6}
+.tab{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:10px;font-weight:600;color:#5B6379;padding:6px 12px;border-radius:14px;position:relative}
+.tab svg{width:20px;height:20px;fill:none;stroke:#5B6379;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.tab.on{color:#fff}
+.tab.on svg{stroke:#8FB4FF;filter:drop-shadow(0 0 6px rgba(76,141,255,.9))}
+.tab.on::after{content:"";position:absolute;bottom:-2px;width:16px;height:3px;border-radius:2px;background:linear-gradient(90deg,#27E1C1,#B36BFF);box-shadow:0 0 10px rgba(76,141,255,.9)}
+</style></head>
+<body><div class="wrap">
+  <div class="sb"><span class="num">15:46</span><span class="r">5G <span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:9px"></i></span> 86%</span></div>
+
+  <div class="top">
+    <div class="brand"><span class="halo"><i></i></span><b>HALO FM</b><small>春雷 · 网络电台</small></div>
+    <div class="loc"><i></i>广州 · 已定位</div>
+  </div>
+
+  <div class="dial">
+    <div class="ring"></div>
+    <div class="ring-ticks"></div>
+    <div class="knobdot"></div>
+    <div class="core">
+      <span class="band">FM · 正在播放</span>
+      <span class="freq num">105.2</span>
+      <h2>广东交通广播</h2>
+      <p>广州 · 交通广播 · 本地电台</p>
+      <div class="minibars"><i style="height:36%"></i><i style="height:72%"></i><i style="height:54%"></i><i style="height:100%"></i><i style="height:44%"></i><i style="height:80%"></i><i style="height:62%"></i><i style="height:90%"></i><i style="height:48%"></i><i style="height:70%"></i><i style="height:38%"></i><i style="height:84%"></i></div>
+    </div>
+  </div>
+
+  <div class="ctrl">
+    <div class="cbtn"><svg viewBox="0 0 24 24"><path d="M18 5v14L8 12zM6 5h2.4v14H6z"/></svg></div>
+    <div class="play"><span class="pause"><i></i><i></i></span></div>
+    <div class="cbtn"><svg viewBox="0 0 24 24"><path d="M6 5v14l10-7zM15.6 5H18v14h-2.4z"/></svg></div>
+    <div class="cbtn heart">♥</div>
+  </div>
+
+  <div class="vol"><span>VOL</span><div class="track"><i style="width:80%"></i><b style="left:80%"></b></div><span class="num">8</span></div>
+
+  <div class="chips">
+    <span class="chip on">本地</span><span class="chip">广州</span><span class="chip">广东</span><span class="chip">央广</span><span class="chip">音乐</span><span class="chip">交通</span>
+  </div>
+
+  <div class="sec"><h3>本地电台</h3><span class="cnt">18 台</span><span class="more">全部 →</span></div>
+  <div class="list">
+    <div class="row on">
+      <span class="spec s1"></span>
+      <div class="nm"><b>广东交通广播 <span class="eq"><i style="height:40%"></i><i style="height:100%"></i><i style="height:66%"></i></span></b><small>交通 · 广州 · 正在播放</small></div>
+      <span class="fm num">105.2</span><span class="gh on">♥</span>
+    </div>
+    <div class="row">
+      <span class="spec s2"></span>
+      <div class="nm"><b>广州交通电台</b><small>交通 · 广州</small></div>
+      <span class="fm num">106.1</span><span class="gh">♡</span>
+    </div>
+    <div class="row">
+      <span class="spec s3"></span>
+      <div class="nm"><b>广东音乐之声</b><small>音乐 · 广州</small></div>
+      <span class="fm num">99.3</span><span class="gh">♡</span>
+    </div>
+  </div>
+</div>
+
+<nav class="tabbar">
+  <div class="tab on"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="2.6"/><path d="M7.5 7.5a6.4 6.4 0 000 9M16.5 7.5a6.4 6.4 0 010 9M5 5a10 10 0 000 14M19 5a10 10 0 010 14"/></svg>本地</div>
+  <div class="tab"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg>全部</div>
+  <div class="tab"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4.2 4.2 0 017-3.1A4.2 4.2 0 0119 10c0 5.6-7 10-7 10z"/></svg>收藏</div>
+  <div class="tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>自定义</div>
+  <div class="tab"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>管理</div>
+</nav>
+</body></html>

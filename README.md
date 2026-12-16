@@ -1,2 +1,144 @@
-# ChunLei-FM
-网络电台收音机
+# 春雷收音机 · 网络电台（原生 Kotlin / Android）
+
+一个现代、干净、可换肤的 Android 网络收音机 App：内置 719 个国内电台（央广 / 31 个省级行政区 / 163 个城市），支持按定位筛选本地台、收藏与预设、自定义 m3u8 链接、M3U 批量导入、一键体检与失效电台重新配置、后台播放与常驻通知控制台。
+
+- **四套可切换主题**：墨夜调频 / 柔光玻璃 / 潮纸签名 / 光环调频（界面上的一切——Hero 播放器、列表、导航、弹层、芯片、按钮——都随主题变化）
+- **应用图标随主题切换**：四个 `activity-alias` 各配一套自适应图标与圆形图标，切换主题时热切换桌面图标
+- **四套通知中心常驻播放控制台**：每个主题一套紧凑双行 RemoteViews 布局与配色（波段/状态/地区 + 大频率/台名 + 上一个/播放暂停/下一个）；无频点台自动隐藏数字并放大台名
+- **真实音频频谱**：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
+- **频率可信且可自设**：只展示数据源真实标注的 FM/AM 频点（无频点不显示任何数字）；用户可为任意电台手动设置/清除频点
+- 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
+- **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
+- **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
+- minSdk 24 / targetSdk 35 / versionName 1.4.0
+
+---
+
+## 一、四套主题（设置路径：底部「管理」→ 外观主题）
+
+| 主题 | 气质 | 关键设计 |
+| --- | --- | --- |
+| 墨夜调频 `ink` | 深色编辑风 | 巨型频率数字（100sp 紧字距）、珊瑚橙波形、珊瑚渐变播放钮、深色圆角卡片 |
+| 柔光玻璃 `glass` | 浅色渐变 · 毛玻璃 | 粉蓝渐变底 + 柔和光斑、白色半透明卡片与彩色投影、渐变圆钮、玻璃底栏 |
+| 潮纸签名 `signal` | 米色纸面 · 新粗野 | 2dp 黑描边 + 硬阴影、电蓝 / 珊瑚 / 荧光黄块、方形播放钮、黑底滚动跑马条 |
+| 光环调频 `halo` | OLED 纯黑 · 霓虹光环 | 360° 扫描渐变刻度环 + 弧端白点、中心频率与均衡条、霓虹渐变主按钮 |
+
+切换主题时同时生效：
+1. 界面（`AppTheme` 令牌驱动全部组件，状态栏图标明暗自动切换）
+2. 桌面图标（`LauncherIcons.apply` 启用对应 `activity-alias`、停用其余三个；部分桌面需几秒刷新，个别 ROM 会重建快捷方式）
+3. 通知控制台（正在播放时 `replaceMediaItem` 热更新元数据，通知立即换肤）
+4. 选择持久化在本地（可随备份导出/导入）
+
+---
+
+## 二、功能清单
+
+### 1. 内置全国电台 · 可自由删减隐藏 · 频点可自设
+- 首页「本地电台」：按定位默认只展示 本市（市台）→ 本省省级（省台），不含央广；顶部快捷芯片保留「央广」可临时查看央广，另有 本市 / 本省 / 音乐 / 交通 / 新闻 筛选（央广也在「全部」页）。横向大卡片行展示**全部**本地电台（市台 + 省台，按列表原顺序，不截断、不排序、不置顶，点卡片即播放）；卡片行与页面滚动位置在切到其他标签页再切回时保持不变，**关闭 App 重开也会还原**（上次标签、快捷芯片、页面纵向与卡片行横向位置均持久化）。
+- 「全部」页：搜索（名称 / 频率 / 城市 / 省份 / 分类）+ 省份芯片 + 城市芯片 + 12 个分类芯片 + 分页加载。
+- 电台行右侧：`♥` 收藏、`⋯` 菜单（播放 / 收藏 / 存为预设 / 重新配置 / 复制地址 / 测试线路 / 标记失效 / 隐藏 / 删除）。
+- **隐藏**：保留数据、不参与体检，可在「管理 → 已隐藏」恢复。
+- **删除**：进「管理 → 已删除 · 回收站」，可恢复或彻底删除。
+- 预设 1–6：在任意电台菜单里存入 / 清空。
+- **频率规则**：只显示数据源里真实标注的频点（342 个台有 FM/AM 标注；不生成任何虚拟数字）。点 Hero 的大频率/台名、或电台菜单「设置频率」可手动设频（FM 87.5–108.5 / AM 500–1700，支持 `100.4`、`FM100.4`、`846`、`AM846` 写法），也可「清除频点」；内置台写入本地覆盖，与默认相同自动回到继承；修改立即同步到 Hero、卡片、列表与通知控制台。
+
+### 2. 自定义 m3u8 等链接
+- 「自定义」页：添加电台（名称、主地址、多条备用地址、分类、地区、城市、频率标注）；支持粘贴含 `#EXTINF` 的 M3U/M3U8 文本批量导入。
+- 内置电台也可"重新配置"（名称 / 地址 / 备用地址 / 分类），作为本地覆盖，随时可"恢复内置默认配置"。
+- 播放时最多顺序尝试 4 条候选（主地址 + 备用），失败自动顺延；缓冲超过 14 秒看门狗自动换下一条。
+
+### 3. 定位自动筛选本地省市级电台
+- 首次启动静默 IP 定位并筛好本地电台；点击头部「定位」胶囊：系统定位（LocationManager，无 Google 依赖）→ 失败回退 3 个 IP 接口 → 再失败可手动选省。
+- 离线匹配：31 省外包矩形（小面积优先）+ 省内最近城市（>170km 不判市）。
+
+### 4. 一键体检 · 失效电台重新配置
+- 「管理 → 电台体检」或首页「管理」：并发 6 路探测当前列表 + 已标记失效的台；进度条实时显示。
+- 主线路失效但备用源可用 → 自动换源；全部不可用 → 自动隐藏并记入失效；之前失效的台复测可用 → 自动恢复。
+- 「失效电台 · 重新配置」面板：逐台可改名称 / 主地址 / 备用地址，单独「重测」，「保存并启用」立即恢复显示；也可删除或忽略；支持「重新测试全部 / 自动换源 / 全部忽略」。
+
+### 5. 实时频谱与首页卡片
+- 通过 Media3 `AudioProcessor` 旁路读取解码后的 PCM（不改动声音），1024 点 FFT 计算 16 个对数频段，带自动增益与平滑下落；暂停/停止时自动淡出归零。
+- Hero 实时波形、播放中的均衡条、首页「本地电台」横向大卡片的频谱条全部由真实声音驱动。
+
+### 6. 其它
+- **常驻通知控制台**：`MediaSessionService` + 自定义 `MediaNotification.Provider`，四套主题各一套 RemoteViews 布局；显示频率 / 波段 / 电台名 / 当前状态 + 上一个 / 播放暂停 / 下一个；应用退到后台时也能切台（VM 在场走完整逻辑，VM 被销毁时用持久化的本地队列兜底）。
+- **睡眠定时**（15/30/60/90 分钟，最后 15 秒渐隐）、最近播放（20 条）、收藏。
+- **备份**：JSON 导出（剪贴板）/ 粘贴导入 / 恢复初始电台库。
+- **关于作者**：「管理」页底部卡片显示作者 Nya、QQ 2512246855 与当前版本号（v1.4.0），可一键复制 QQ。
+- 后台播放细节：LoadControl 缓冲调优、HTTP 超时、跨协议重定向、音频焦点、拔出耳机暂停、熄屏待机（WakeMode）。
+
+---
+
+## 三、目录结构
+
+```
+WangLuoDianTai/
+├─ app/src/main/java/com/chunlei/radio/
+│  ├─ MainActivity.kt              # 入口 + AppRoot（主题注入、状态栏明暗、页面切换、弹层、Toast、权限）
+│  ├─ theme/Theme.kt               # AppTheme 令牌 + 4 套 AppTheme（颜色/圆角/阴影/描边/胶囊/导航/弹层）
+│  ├─ theme/LauncherIcons.kt       # 主题图标切换（activity-alias 启停）
+│  ├─ data/Models.kt …             # 电台模型、内置库解析、本地持久化（新增 theme 字段）
+│  ├─ data/StationFormat.kt        # 频率/波段/副标题格式化（UI、通知、队列共用）
+│  ├─ geo/GeoLocator.kt            # 系统定位 + IP 兜底
+│  ├─ probe/LinkProbe.kt           # 单流探测
+│  ├─ player/PlaybackService.kt    # MediaSessionService（注册主题通知提供器）
+│  ├─ player/ThemedNotificationProvider.kt  # 四套通知控制台布局/配色与按钮动作
+│  ├─ player/RadioBridge.kt        # 通知按钮 → ViewModel / 服务兜底切台（队列 JSON 持久化）
+│  ├─ player/NotifyActionReceiver.kt
+│  ├─ vm/RadioViewModel.kt         # 业务逻辑 + 主题切换 + 本地队列 + 播放元数据
+│  └─ ui/
+│     ├─ Glyphs.kt                 # Canvas 手绘图标（导航/播放/操作菜单等 21 个）
+│     ├─ Components.kt             # 主题背景、卡片、芯片、按钮、输入框、音量条、波形、电台行、提示条
+│     ├─ HeroPlayer.kt             # 四套主题 Hero 播放器（INK/GLASS/SIGNAL/HALO）
+│     ├─ Screens.kt                # 首页/全部/收藏/自定义/管理页、主题选择卡、四套底部导航
+│     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
+├─ app/src/main/java/com/chunlei/radio/
+│  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动）
+│  ├─ ui/Spectrum.kt               # LocalSpectrum + 33ms 轮询
+│  ├─ ui/StationCards.kt           # 首页横向大卡片（四套主题；实时频谱）
+├─ app/src/main/res/
+│  ├─ layout/notification_{ink,glass,signal,halo}.xml   # 四套通知控制台布局（紧凑双行）
+│  ├─ drawable/notif_*.xml / ic_notif_*.xml / ic_stat_radio.xml / ic_bg_*.xml
+│  ├─ mipmap-anydpi-v26/ic_{ink,glass,signal,halo}.xml（自适应）＋各密度 PNG（普通/圆形/前景）
+│  └─ values/ themes / colors / strings
+├─ tools/
+│  ├─ build_dataset.py             # 合并开源电台清单 → assets/stations.json（--probe 实测）
+│  ├─ make_icons.py                # 四套主题图标（SDF 抗锯齿，纯标准库生成 PNG）
+│  ├─ gen_notif_res.py             # 生成通知控制台的 drawable / layout / 矢量图标
+│  └─ raw/                         # 开源清单快照
+├─ previews/                       # 四套 UI 的预览渲染图 + 源 HTML（本地预览用）
+├─ dist/                           # 本地构建的 APK 产物（*.apk 已忽略，不入库）
+├─ README.md / 更新日志.md
+```
+
+---
+
+## 四、构建与安装
+
+环境：JDK 17+、Android SDK Platform 35、Build-Tools 35（Gradle 8.11.1 / AGP 8.7.3 / Kotlin 2.0.21 / Compose BOM 2024.12.01 / Media3 1.5.1）。
+
+```bash
+./gradlew assembleDebug
+# 产物：app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+重新生成资源（可选）：`python tools/build_dataset.py --probe`、`python tools/make_icons.py`、`python tools/gen_notif_res.py`。
+
+---
+
+## 五、数据来源
+
+`tools/raw/` 保存合并快照：LX04-Radio `stations.json`（304 台实测）、reysc/M3U8 `museradio.m3u`（大陆 589 条）、Gitee 开源 `radio.m3u` 合集、jiexiang-radio `china-radio.m3u`。统一名称 → 推断省/市/分类 → 去重合并 → 实测线路排序（719 台 / 32 省 / 163 城）。
+
+---
+
+## 六、已知限制
+
+1. 已在 vivo V2419A（1080×2344，360dp 宽）真机完成联调：启动/点播不闪退、四套主题切换 + 桌面图标入口切换、四套通知控制台、真实频谱、自设频率持久化均已验证；其他机型未逐一验证。
+2. 频率来自开源清单的名称标注（342 个台）；没有标注的 377 个台默认不显示频点，可由用户自行设置；标注本身的准确性以原广播机构为准。
+3. 主题图标通过 `activity-alias` 切换：部分桌面刷新有延迟，个别国产 ROM 在切换后可能关闭当前界面，重新打开即可（主题已 `commit` 落盘）。
+4. 直播流来自公开渠道、时效性强；失效时用体检排查并重新配置。
+5. 常驻通知在用户关闭通知权限（Android 13+）或系统限制后台时可能不可见/被回收。
+6. IP 定位依赖第三方接口；失败时手动选省即可。
+7. `previews/` 下的预览图是 390dp 宽的 HTML 渲染稿；实机已按屏宽等比缩放还原，但系统字体与 Compose 渲染仍会有细微差异。

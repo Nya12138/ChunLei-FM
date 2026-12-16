@@ -1,0 +1,1000 @@
+package com.chunlei.radio.ui
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.chunlei.radio.data.Cats
+import com.chunlei.radio.data.Station
+import com.chunlei.radio.data.StationFmt
+import com.chunlei.radio.theme.AppTheme
+import com.chunlei.radio.theme.AppThemes
+import com.chunlei.radio.theme.ThemeId
+import com.chunlei.radio.vm.Playback
+import com.chunlei.radio.vm.RadioViewModel
+import com.chunlei.radio.vm.UiState
+import kotlin.math.cos
+import kotlin.math.sin
+
+// ============================================================================
+// 数据与工具
+// ============================================================================
+
+data class LocalGroups(
+    val hasGeo: Boolean = false,
+    val provName: String = "",
+    val cityName: String = "",
+    val srcLabel: String = "",
+    val city: List<Station> = emptyList(),
+    val province: List<Station> = emptyList(),
+    val national: List<Station> = emptyList(),
+)
+
+fun isCurrentRow(state: UiState, st: Station): Boolean =
+    state.current?.id == st.id && state.playback != Playback.IDLE && state.playback != Playback.ERROR
+
+fun tagsOf(st: Station, state: UiState): List<Pair<String, Color>> {
+    val out = ArrayList<Pair<String, Color>>()
+    if (st.id in state.dead) out.add("失效" to Color(0xFFE5484D))
+    if (st.custom) out.add("自定义" to Color(0xFF16A874))
+    if (st.edited) out.add("已改源" to Color(0xFF8E6BFF))
+    return out
+}
+
+fun stationMeta(st: Station, vm: RadioViewModel, dead: Boolean = false): String {
+    val sb = StringBuilder(StationFmt.regionLine(st, vm.provName(st.prov)))
+    if (dead) sb.append(" · 已失效")
+    return sb.toString()
+}
+
+@Composable
+fun StationListItem(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    st: Station,
+    index: Int,
+    onMore: (Station) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outer = if (theme.isInk) modifier.padding(horizontal = 6.dp) else modifier.padding(horizontal = 16.dp, vertical = 3.dp)
+    StationRowThemed(
+        theme = theme, st = st, index = index,
+        playing = isCurrentRow(state, st), fav = st.id in state.favs,
+        meta = stationMeta(st, vm, st.id in state.dead),
+        onClick = { vm.play(st) },
+        onFav = { vm.toggleFav(st.id) },
+        onMore = { onMore(st) },
+        modifier = outer,
+        tags = tagsOf(st, state),
+    )
+}
+
+/** 列表渲染：INK/SIGNAL 一行一项；GLASS/HALO 每 12 行包进一张玻璃卡/暗卡 */
+private fun LazyListScope.stationItems(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    list: List<Station>,
+    onMore: (Station) -> Unit,
+) {
+    if (theme.isGlass || theme.isHalo) {
+        val chunks = list.chunked(12)
+        itemsIndexed(chunks) { ci, chunk ->
+            ListCard(theme, Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
+                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, onMore) }
+            }
+        }
+    } else {
+        itemsIndexed(list) { i, st -> StationListItem(theme, state, vm, st, i, onMore) }
+    }
+}
+
+// ============================================================================
+// 首页头部（四套皮肤）
+// ============================================================================
+
+@Composable
+fun LocPill(theme: AppTheme, text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(50)
+    val dotColor = when (theme.id) {
+        ThemeId.GLASS -> Color(0xFF37C98B)
+        ThemeId.SIGNAL -> theme.accent
+        else -> theme.highlight
+    }
+    Row(
+        modifier
+            .then(if (theme.isSignal) Modifier.hardShadowLayer(theme, 50.dp, 2.dp) else Modifier)
+            .clip(shape)
+            .background(
+                when (theme.id) {
+                    ThemeId.GLASS -> Color(0xA6FFFFFF)
+                    ThemeId.SIGNAL -> Color.White
+                    else -> Color(0x0AFFFFFF)
+                }, shape
+            )
+            .then(
+                when (theme.id) {
+                    ThemeId.SIGNAL -> Modifier.border(2.dp, theme.outline ?: theme.ink, shape)
+                    ThemeId.GLASS -> Modifier.border(1.dp, Color(0xF2FFFFFF), shape)
+                    else -> Modifier.border(1.dp, Color(0x1AFFFFFF), shape)
+                }
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Canvas(Modifier.size(7.dp)) { drawCircle(dotColor) }
+        Text(
+            text, color = if (theme.isGlass) Color(0xFF4A3B7A) else theme.inkSoft,
+            fontSize = 11.5.sp, fontWeight = if (theme.isSignal) FontWeight.Black else FontWeight.Bold, maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun HomeHeader(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    onOpenSearch: () -> Unit,
+    onLocate: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val geo = state.geo
+    val locText = if (geo != null) {
+        val p = vm.provName(geo.prov)
+        if (geo.city.isNotBlank()) "$p · ${geo.city}" else p
+    } else "点此定位"
+    val playing = state.playback == Playback.PLAYING
+    Row(modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        when (theme.id) {
+            ThemeId.INK -> {
+                val onAirStatus = when (state.playback) {
+                    Playback.PLAYING -> "正在播放"
+                    Playback.LOADING -> state.playbackNote.ifEmpty { "缓冲中…" }
+                    Playback.PAUSED -> "已暂停"
+                    Playback.ERROR -> "线路异常"
+                    Playback.IDLE -> "待机"
+                }
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Canvas(Modifier.size(7.dp)) { drawCircle(theme.accent) }
+                    Text(
+                        "ON AIR · $onAirStatus",
+                        color = theme.muted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 2.2.sp, maxLines = 1,
+                    )
+                }
+                IconBtn(GlyphKind.SEARCH, theme.inkSoft, size = 36.dp, iconSize = 16.dp, bg = theme.chipBg, border = theme.chipBorder, onClick = onOpenSearch)
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(36.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFFFF7A5C), Color(0xFFFFB05C)))), contentAlignment = Alignment.Center) {
+                    Text("春", color = Color(0xFF1A0E08), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+            ThemeId.GLASS -> {
+                Column(Modifier.weight(1f)) {
+                    Text("下午好，春雷", color = theme.muted, fontSize = 11.5.sp, letterSpacing = 0.6.sp)
+                    Text("想听点什么？", color = theme.ink, fontSize = 22.sp, fontWeight = FontWeight.Black, modifier = Modifier.padding(top = 1.dp))
+                }
+                LocPill(theme, locText, onLocate)
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(38.dp).clip(CircleShape).background(Brush.linearGradient(listOf(Color(0xFF8A6BFF), Color(0xFFFF6B9A)))), contentAlignment = Alignment.Center) {
+                    Text("春", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Black)
+                }
+            }
+            ThemeId.SIGNAL -> {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(5.dp)).background(theme.ink), contentAlignment = Alignment.Center) {
+                        Text("FM", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    }
+                    Column {
+                        Text("春雷收音机", color = theme.ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
+                        Text("${state.all.size} 台在库 · 开源电台库", color = theme.muted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+                    }
+                }
+                LocPill(theme, locText, onLocate)
+            }
+            else -> { // HALO
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Canvas(Modifier.size(26.dp)) {
+                        val c = Offset(size.width / 2f, size.height / 2f)
+                        val r = size.minDimension / 2f - 2.5.dp.toPx()
+                        drawArc(
+                            brush = Brush.sweepGradient(theme.spectrum, center = c),
+                            startAngle = 200f, sweepAngle = 270f, useCenter = false,
+                            topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2),
+                            style = Stroke(2.6.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                        drawCircle(Color(0xFF05060A), r * 0.46f, c)
+                    }
+                    Text(
+                        "HALO FM",
+                        style = TextStyle(brush = Brush.horizontalGradient(theme.spectrum), fontSize = 15.sp, fontWeight = FontWeight.Black, letterSpacing = 2.sp),
+                    )
+                    Text("春雷 · 网络电台", color = theme.muted, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.6.sp)
+                }
+                LocPill(theme, locText, onLocate)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalMarquee(theme: AppTheme, state: UiState, vm: RadioViewModel, groups: LocalGroups, modifier: Modifier = Modifier) {
+    val st = state.current
+    val txt = if (st != null) {
+        "● ON AIR　${st.name} ${StationFmt.freqText(st)} ${StationFmt.bandOf(st)}　正在播放　·　本地 ${groups.city.size + groups.province.size} 台　·　已定位 ${groups.provName}"
+    } else {
+        "● 网络收音机　${state.all.size} 台在库　·　本地 ${groups.city.size + groups.province.size} 台　·　点下面任意电台开始收听"
+    }
+    Box(modifier.fillMaxWidth().padding(top = 8.dp).height(28.dp).clip(RoundedCornerShape(4.dp)).background(theme.accent), contentAlignment = Alignment.CenterStart) {
+        Text(txt, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp))
+    }
+}
+
+// ============================================================================
+// 首页
+// ============================================================================
+
+@Composable
+fun HomePage(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    groups: LocalGroups,
+    chip: String,
+    onChip: (String) -> Unit,
+    onLocate: () -> Unit,
+    onPickProvince: (String) -> Unit,
+    onOpenAll: () -> Unit,
+    onOpenSearch: () -> Unit,
+    onMore: (Station) -> Unit,
+    onEditFreq: (Station) -> Unit,
+    listState: LazyListState = rememberLazyListState(),
+    cardsState: LazyListState = rememberLazyListState(),
+    modifier: Modifier = Modifier,
+) {
+    // 「本地」只看本市 + 本省电台（市台 + 省台），不包含央广；央广在「全部」页查看
+    val full = remember(groups.city, groups.province) { groups.city + groups.province }
+    val filtered = remember(full, chip) {
+        when {
+            chip == "city" -> groups.city
+            chip == "prov" -> groups.province
+            chip == "cn" -> groups.national
+            chip.startsWith("cat:") -> full.filter { it.cat == chip.removePrefix("cat:") }
+            else -> full
+        }
+    }
+    LazyColumn(state = listState, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
+        item(key = "head") {
+            Column(Modifier.padding(horizontal = 16.dp)) {
+                HomeHeader(theme, state, vm, onOpenSearch, onLocate)
+                if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
+                Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
+                HeroPlayer(theme, state, vm, onMore, onEditFreq)
+            }
+        }
+        if (!theme.isInk) {
+            item(key = "search") {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                    SearchPill(theme, "搜索电台、频率或城市", "${state.all.size} 台", onClick = onOpenSearch)
+                }
+            }
+        }
+        item(key = "chips") {
+            ChipScroller {
+                ThemedChip(theme, "本地", chip == "all", { onChip("all") })
+                if (groups.hasGeo) {
+                    ThemedChip(theme, groups.cityName.ifBlank { "本市" }, chip == "city", { onChip("city") })
+                    ThemedChip(theme, "本省", chip == "prov", { onChip("prov") })
+                }
+                ThemedChip(theme, "央广", chip == "cn", { onChip("cn") })
+                ThemedChip(theme, "音乐", chip == "cat:music", { onChip("cat:music") })
+                ThemedChip(theme, "交通", chip == "cat:traffic", { onChip("cat:traffic") })
+                ThemedChip(theme, "新闻", chip == "cat:news", { onChip("cat:news") })
+            }
+        }
+        item(key = "sec") {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                SectionHeader(
+                    theme, "本地电台",
+                    sub = if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}" else "未定位",
+                    action = "全部 →", onAction = onOpenAll,
+                )
+            }
+        }
+        if (groups.hasGeo && filtered.isNotEmpty()) {
+            item(key = "cards") {
+                StationCardsRow(theme, state, vm, filtered, cardsState)
+            }
+        }
+        if (!groups.hasGeo) {
+            item(key = "cta") {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    EmptyHintCard(
+                        theme, "定位本地电台",
+                        "允许定位后自动筛出本市、本省与央广电台；也可以直接手动选择省份。",
+                        action = {
+                            ThemedButton(
+                                theme, if (state.locating) "定位中…" else "定位本地电台", Modifier.width(190.dp),
+                                BtnTone.PRIMARY, icon = GlyphKind.PIN, onClick = onLocate,
+                            )
+                        },
+                    )
+                    Text("手动选择省份", color = theme.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 14.dp, bottom = 8.dp))
+                    state.provs.filter { it.id != "cn" }.chunked(3).forEach { row ->
+                        Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            row.forEach { p ->
+                                ThemedButton(theme, p.name, Modifier.weight(1f), BtnTone.SECONDARY, height = 38.dp, textSize = 12.sp, onClick = { onPickProvince(p.id) })
+                            }
+                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                        }
+                    }
+                }
+            }
+        } else if (filtered.isEmpty()) {
+            item(key = "empty") {
+                Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "这个筛选下没有电台", "换个筛选，或者去「全部」里逛逛。") }
+            }
+        } else {
+            stationItems(theme, state, vm, filtered, onMore)
+        }
+    }
+}
+
+// ============================================================================
+// 全部
+// ============================================================================
+
+@Composable
+fun AllPage(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    list: List<Station>,
+    provFilter: String,
+    onProvFilter: (String) -> Unit,
+    cityFilter: String,
+    onCityFilter: (String) -> Unit,
+    catFilter: String,
+    onCatFilter: (String) -> Unit,
+    query: String,
+    onQuery: (String) -> Unit,
+    hasMore: Boolean,
+    onShowMore: () -> Unit,
+    onMore: (Station) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val cities = remember(state.provs, provFilter) {
+        state.provs.firstOrNull { it.id == provFilter }?.cities ?: emptyList()
+    }
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
+        item(key = "search") {
+            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                ThemedField(theme, query, onQuery, Modifier.fillMaxWidth(), placeholder = "搜索电台名称 / 频率 / 城市", singleLine = true)
+            }
+        }
+        item(key = "prov") {
+            ChipScroller {
+                ThemedChip(theme, "全部", provFilter == "all", { onProvFilter("all") })
+                ThemedChip(theme, "央广", provFilter == "cn", { onProvFilter("cn") })
+                state.provs.filter { it.id != "cn" }.forEach { p ->
+                    ThemedChip(theme, p.name, provFilter == p.id, { onProvFilter(p.id) })
+                }
+            }
+        }
+        if (cities.isNotEmpty() && provFilter != "cn") {
+            item(key = "city") {
+                Box(Modifier.padding(top = 8.dp)) {
+                    ChipScroller {
+                        ThemedChip(theme, "全省", cityFilter.isEmpty(), { onCityFilter("") })
+                        cities.forEach { c ->
+                            ThemedChip(theme, c.name, cityFilter == c.name, { onCityFilter(if (cityFilter == c.name) "" else c.name) })
+                        }
+                    }
+                }
+            }
+        }
+        item(key = "cat") {
+            Box(Modifier.padding(top = 8.dp)) {
+                ChipScroller {
+                    ThemedChip(theme, "全部分类", catFilter == "all", { onCatFilter("all") })
+                    Cats.formOptions.forEach { (code, label) ->
+                        ThemedChip(theme, label, catFilter == code, { onCatFilter(code) })
+                    }
+                }
+            }
+        }
+        item(key = "sec") {
+            Box(Modifier.padding(horizontal = 16.dp)) {
+                SectionHeader(theme, if (query.isBlank()) "全部电台" else "搜索结果", sub = "${list.size}")
+            }
+        }
+        if (list.isEmpty()) {
+            item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "没有找到电台", "换个关键词或筛选条件试试。") } }
+        } else {
+            stationItems(theme, state, vm, list, onMore)
+        }
+        if (hasMore) {
+            item(key = "more") {
+                Box(Modifier.padding(16.dp)) {
+                    ThemedButton(theme, "显示更多电台", Modifier.fillMaxWidth(), BtnTone.SECONDARY, onClick = onShowMore)
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 收藏
+// ============================================================================
+
+@Composable
+fun FavPage(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    recent: List<Station>,
+    favs: List<Station>,
+    onMore: (Station) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp)) {
+        if (recent.isNotEmpty()) {
+            item(key = "h_rec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "最近播放", sub = "${recent.size}") } }
+            stationItems(theme, state, vm, recent, onMore)
+        }
+        item(key = "h_fav") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的收藏", sub = "${favs.size}") } }
+        if (favs.isEmpty()) {
+            item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "还没有收藏", "在电台行里点 ♥，或在播放器上点收藏。") } }
+        } else {
+            stationItems(theme, state, vm, favs, onMore)
+        }
+    }
+}
+
+// ============================================================================
+// 自定义
+// ============================================================================
+
+@Composable
+fun CustomPage(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    list: List<Station>,
+    onAdd: () -> Unit,
+    onImport: () -> Unit,
+    onMore: (Station) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 118.dp)) {
+        item(key = "btns") {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemedButton(theme, "添加自定义电台", Modifier.weight(1f), BtnTone.PRIMARY, icon = GlyphKind.PLUS, height = 46.dp, onClick = onAdd)
+                ThemedButton(theme, "导入 M3U", Modifier.weight(0.72f), BtnTone.SECONDARY, height = 46.dp, onClick = onImport)
+            }
+        }
+        item(key = "sec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "自定义电台", sub = "${list.size}") } }
+        if (list.isEmpty()) {
+            item(key = "empty") {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    EmptyHintCard(theme, "还没有自定义电台", "支持 m3u8 / m3u / mp3 / aac 等直播流地址，也可以粘贴 M3U 列表批量导入。")
+                }
+            }
+        } else {
+            stationItems(theme, state, vm, list, onMore)
+        }
+    }
+}
+
+// ============================================================================
+// 管理（体检 / 失效重配 / 隐藏 / 回收站 / 睡眠 / 备份 / 主题）
+// ============================================================================
+
+@Composable
+private fun ManageCard(
+    theme: AppTheme,
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).cardSurface(theme).padding(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, color = theme.ink, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.3.sp)
+            if (subtitle != null) {
+                Spacer(Modifier.width(8.dp))
+                Text(subtitle, color = theme.muted, fontSize = 11.sp, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        content()
+    }
+}
+
+@Composable
+private fun ManageRow(theme: AppTheme, name: String, meta: String, actions: @Composable () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp).clip(RoundedCornerShape(if (theme.isSignal) 8.dp else 14.dp))
+            .background(if (theme.isSignal) Color.White.copy(alpha = 0.75f) else theme.cardBg.copy(alpha = 0.6f))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(name, color = theme.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(meta, color = theme.muted, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) { actions() }
+    }
+}
+
+@Composable
+fun ManagePage(
+    theme: AppTheme,
+    state: UiState,
+    vm: RadioViewModel,
+    onOpenDead: () -> Unit,
+    onBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
+    onResetLib: () -> Unit,
+    onCopyQq: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val deadList = remember(state.all, state.dead) { state.all.filter { it.id in state.dead } }
+    val hiddenList = remember(state.all, state.hidden, state.dead) { state.all.filter { it.id in state.hidden && it.id !in state.dead } }
+    val deletedList = remember(state.all, state.deleted) { state.all.filter { it.id in state.deleted } }
+
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 124.dp)) {
+        // 体检
+        item(key = "scan") {
+            ManageCard(theme, "电台体检 · 一键测试") {
+                Text(
+                    "逐个探测当前列表：失效的自动隐藏并记入「失效电台」，可再逐个重新配置；主线路失效但备用源可用的自动换源。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                if (state.scan.running) {
+                    val frac = if (state.scan.total > 0) state.scan.done.toFloat() / state.scan.total else 0f
+                    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(theme.muted.copy(alpha = 0.25f))) {
+                        Box(Modifier.fillMaxWidth(frac.coerceIn(0f, 1f)).fillMaxHeight().background(Brush.horizontalGradient(theme.spectrum)))
+                    }
+                    Text(
+                        "正在检测 ${state.scan.done}/${state.scan.total} · 当前：${state.scan.current} · 失效 ${state.scan.dead}",
+                        color = theme.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ThemedButton(theme, "停止体检", Modifier.fillMaxWidth(), BtnTone.SECONDARY, onClick = { vm.cancelScan() })
+                } else {
+                    ThemedButton(theme, "开始体检（当前 ${state.visible.size} 台）", Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.WAVE, onClick = { vm.startScan() })
+                }
+                state.lastScan?.let { ls ->
+                    Text(
+                        "上次体检：${fmtTime(ls.at)} · 测试 ${ls.total} 台，失效 ${ls.dead} 台" + if (ls.skipped > 0) "（${ls.skipped} 台无地址跳过）" else "",
+                        color = theme.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+            }
+        }
+        // 失效电台
+        item(key = "dead") {
+            ManageCard(theme, "失效电台", subtitle = "${deadList.size} 台") {
+                if (deadList.isEmpty()) {
+                    Text("暂无失效电台。体检失败或被手动标记的电台会出现在这里。", color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+                } else {
+                    Text("已自动隐藏。可重新配置线路、自动换用备用源，或忽略并恢复显示。", color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+                    deadList.take(3).forEach { st ->
+                        Text("· ${st.name}" + if (st.city.isNotBlank()) "（${st.city}）" else "", color = theme.ink, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+                    }
+                    if (deadList.size > 3) Text("… 共 ${deadList.size} 个", color = theme.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemedButton(theme, "重新配置", Modifier.weight(1f), BtnTone.PRIMARY, icon = GlyphKind.EDIT, height = 42.dp, onClick = onOpenDead)
+                        ThemedButton(theme, "自动换源", Modifier.weight(1f), BtnTone.SECONDARY, height = 42.dp, onClick = { vm.autoFixDead() })
+                    }
+                }
+            }
+        }
+        // 已隐藏
+        item(key = "hid_head") {
+            ManageCard(theme, "已隐藏", subtitle = "${hiddenList.size} 台") {
+                Text(
+                    if (hiddenList.isEmpty()) "没有被隐藏的电台。" else "隐藏的电台不再出现在列表与体检中，数据保留，可随时恢复。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+            }
+        }
+        itemsIndexed(hiddenList, key = { _, s -> "hid_${s.id}" }) { _, st ->
+            ManageRow(theme, st.name, stationMeta(st, vm)) {
+                ThemedButton(theme, "恢复", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.SECONDARY, onClick = { vm.unhide(st.id) })
+            }
+        }
+        // 回收站
+        item(key = "del_head") {
+            ManageCard(theme, "已删除 · 回收站", subtitle = "${deletedList.size} 台") {
+                Text(
+                    if (deletedList.isEmpty()) "回收站是空的。" else "从列表删除的电台会进这里，可以恢复或彻底移除。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+            }
+        }
+        itemsIndexed(deletedList, key = { _, s -> "del_${s.id}" }) { _, st ->
+            ManageRow(theme, st.name, stationMeta(st, vm)) {
+                ThemedButton(theme, "恢复", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.SECONDARY, onClick = { vm.restoreDeleted(st.id) })
+                ThemedButton(theme, "彻底删除", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.DANGER, onClick = { vm.purge(st.id) })
+            }
+        }
+        // 睡眠定时
+        item(key = "sleep") {
+            ManageCard(theme, "睡眠定时") {
+                val remain = state.sleepRemainSec
+                Text(
+                    if (remain != null) "将在 ${remain / 60} 分 ${remain % 60} 秒后停止播放（最后 15 秒渐隐）" else "到点自动停止播放，适合睡前收听。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0 to "关闭", 15 to "15 分", 30 to "30 分", 60 to "60 分", 90 to "90 分").forEachIndexed { i, (min, label) ->
+                        ThemedChip(theme, label, remain == null && min == 0, { vm.setSleep(min) }, Modifier.weight(1f), null)
+                    }
+                }
+            }
+        }
+        // 备份恢复
+        item(key = "backup") {
+            ManageCard(theme, "备份与恢复") {
+                Text("备份内容：收藏、预设、隐藏/删除、自定义电台、改过的线路、失效记录与定位。", color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemedButton(theme, "导出备份", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.COPY, height = 42.dp, onClick = onBackup)
+                    ThemedButton(theme, "导入备份", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.REFRESH, height = 42.dp, onClick = onRestoreBackup)
+                }
+                Spacer(Modifier.height(8.dp))
+                ThemedButton(theme, "恢复初始电台库（清空本地改动）", Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.BAN, height = 42.dp, onClick = onResetLib)
+            }
+        }
+        // 主题
+        item(key = "theme") { ThemeChooserCard(theme, state.theme, { vm.setTheme(it) }) }
+        // 作者信息（内嵌）
+        item(key = "author") { AuthorCard(theme, onCopyQq) }
+        // 说明
+        item(key = "about") {
+            Text(
+                "内置 ${state.all.count { it.builtin }} 个电台（央广 / 31 个省级行政区 / 多个城市），来自开源社区整理的公开直播源；流地址可能失效，用体检排查并重新配置。切换主题会同步更换桌面图标与通知控制台样式。",
+                color = theme.muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+        }
+    }
+}
+
+/** 关于作者（内嵌作者信息：Nya / QQ 2512246855 + 当前版本 + 一键复制 QQ） */
+@Composable
+private fun AuthorCard(theme: AppTheme, onCopyQq: () -> Unit) {
+    val context = LocalContext.current
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull().orEmpty()
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).cardSurface(theme).padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(44.dp).clip(CircleShape).background(Brush.linearGradient(theme.spectrum)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("N", color = theme.primaryInk, fontSize = 19.sp, fontWeight = FontWeight.Black)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "作者 · Nya", color = theme.ink, fontSize = 15.sp,
+                        fontWeight = if (theme.isSignal) FontWeight.Black else FontWeight.Bold,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.clip(RoundedCornerShape(4.dp)).background(theme.accent.copy(alpha = 0.14f)).padding(horizontal = 5.dp, vertical = 1.dp)) {
+                        Text(
+                            "春雷收音机 v${version.ifEmpty { "1.4.0" }}", color = theme.accent, fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold, maxLines = 1,
+                        )
+                    }
+                }
+                Text(
+                    "QQ 2512246855", color = theme.inkSoft, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.4.sp, modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            ThemedButton(theme, "复制 QQ", height = 34.dp, textSize = 11.5.sp, tone = BtnTone.SECONDARY, icon = GlyphKind.COPY, onClick = onCopyQq)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("由作者 Nya 内嵌于 App · 反馈 / 交流 QQ：2512246855", color = theme.muted, fontSize = 11.sp)
+    }
+}
+
+private fun fmtTime(ts: Long): String =
+    java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ts))
+
+// ============================================================================
+// 主题选择卡
+// ============================================================================
+
+@Composable
+fun ThemeIconPreview(id: ThemeId, size: Dp = 46.dp, modifier: Modifier = Modifier) {
+    val t = AppThemes.of(id)
+    Box(
+        modifier.size(size).clip(RoundedCornerShape(13.dp)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = this.size.width
+            val h = this.size.height
+            when (id) {
+                ThemeId.INK -> {
+                    drawRect(Brush.linearGradient(listOf(Color(0xFF121722), Color(0xFF0B0E13)), start = Offset(0f, 0f), end = Offset(w, h)))
+                    val hs = listOf(0.30f, 0.52f, 0.76f, 0.44f, 0.86f, 0.56f, 0.34f)
+                    val bw = w * 0.075f
+                    val gap = w * 0.045f
+                    val total = hs.size * bw + (hs.size - 1) * gap
+                    var x = (w - total) / 2f
+                    hs.forEach { hf ->
+                        val bh = h * 0.5f * hf
+                        drawRoundRect(
+                            brush = Brush.verticalGradient(listOf(Color(0xFFFF8A66), Color(0xFFFF4E31)), startY = (h - bh) / 2f, endY = (h + bh) / 2f),
+                            topLeft = Offset(x, (h - bh) / 2f), size = Size(bw, bh), cornerRadius = CornerRadius(bw / 2f),
+                        )
+                        x += bw + gap
+                    }
+                }
+                ThemeId.GLASS -> {
+                    drawRect(Brush.linearGradient(listOf(Color(0xFFF4E9FF), Color(0xFFFFE9DD), Color(0xFFE4F1FF), Color(0xFFE8FBF1)), start = Offset(0f, 0f), end = Offset(w, h)))
+                    drawRoundRect(color = Color(0xF2FFFFFF), topLeft = Offset(w * 0.17f, h * 0.17f), size = Size(w * 0.66f, h * 0.66f), cornerRadius = CornerRadius(w * 0.17f))
+                    val cx = w / 2f
+                    val cy = h / 2f
+                    drawCircle(brush = Brush.linearGradient(listOf(Color(0xFF8E7BFF), Color(0xFFC86BFF), Color(0xFFFF6B9A)), start = Offset(cx - w * 0.2f, cy - h * 0.2f), end = Offset(cx + w * 0.2f, cy + h * 0.2f)), radius = w * 0.21f, center = Offset(cx, cy))
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(cx - w * 0.06f, cy - h * 0.1f); lineTo(cx - w * 0.06f, cy + h * 0.1f); lineTo(cx + w * 0.11f, cy); close()
+                    }
+                    drawPath(path, Color.White)
+                }
+                ThemeId.SIGNAL -> {
+                    drawRect(Color(0xFFF3EFE4))
+                    drawRoundRect(color = Color(0xFF121212), topLeft = Offset(w * 0.20f, h * 0.20f), size = Size(w * 0.64f, h * 0.64f), cornerRadius = CornerRadius(w * 0.12f))
+                    drawRoundRect(color = Color.White, topLeft = Offset(w * 0.16f, h * 0.16f), size = Size(w * 0.64f, h * 0.64f), cornerRadius = CornerRadius(w * 0.12f))
+                    drawRoundRect(color = Color(0xFF121212), topLeft = Offset(w * 0.16f, h * 0.16f), size = Size(w * 0.64f, h * 0.64f), cornerRadius = CornerRadius(w * 0.12f), style = Stroke(w * 0.055f))
+                    drawCircle(Color(0xFFFF5B37), w * 0.13f, Offset(w * 0.37f, h * 0.52f))
+                    drawCircle(Color(0xFF121212), w * 0.13f, Offset(w * 0.37f, h * 0.52f), style = Stroke(w * 0.04f))
+                    drawRoundRect(Color(0xFF2F4BFF), Offset(w * 0.55f, h * 0.30f), Size(w * 0.15f, h * 0.15f), CornerRadius(w * 0.03f))
+                }
+                ThemeId.HALO -> {
+                    drawRect(Color(0xFF05060A))
+                    val c = Offset(w / 2f, h / 2f)
+                    val r = w * 0.32f
+                    drawArc(brush = Brush.sweepGradient(listOf(Color(0xFF27E1C1), Color(0xFF4C8DFF), Color(0xFFB36BFF), Color(0xFFFF5FA2), Color(0xFF27E1C1)), center = c), startAngle = 200f, sweepAngle = 270f, useCenter = false, topLeft = Offset(c.x - r, c.y - r), size = Size(r * 2, r * 2), style = Stroke(w * 0.085f, cap = StrokeCap.Round))
+                    val a = Math.toRadians(110.0)
+                    drawCircle(Color.White, w * 0.055f, Offset(c.x + cos(a).toFloat() * r, c.y + sin(a).toFloat() * r))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ThemeChooserCard(theme: AppTheme, currentKey: String, onPick: (String) -> Unit) {
+    val current = ThemeId.of(currentKey)
+    ManageCard(theme, "外观主题", subtitle = "图标与通知控制台同步切换") {
+        Text("四套主题可随时切换；切换后桌面图标与通知中心常驻控制台会一起换肤（部分桌面需几秒刷新图标）。", color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+        Spacer(Modifier.height(10.dp))
+        ThemeId.entries.toList().chunked(2).forEach { row ->
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { id ->
+                    val target = AppThemes.of(id)
+                    val selected = id == current
+                    val shape = RoundedCornerShape(16.dp)
+                    Column(
+                        Modifier.weight(1f)
+                            .then(if (target.isSignal) Modifier.hardShadowLayer(target, 16.dp, 2.5.dp) else Modifier)
+                            .clip(shape)
+                            .background(if (target.dark) target.bgBase else Color.White, shape)
+                            .border(if (selected) 2.dp else 1.dp, if (selected) target.accent else theme.cardBorder, shape)
+                            .clickable { onPick(id.key) }
+                            .padding(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ThemeIconPreview(id, 44.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(target.id.label, color = if (target.dark) Color(0xFFF2F4F8) else Color(0xFF1E1B2E), fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(target.id.tagline, color = if (target.dark) Color(0xFF8D97A8) else Color(0xFF7A7190), fontSize = 9.5.sp, maxLines = 2, lineHeight = 13.sp, modifier = Modifier.padding(top = 2.dp))
+                            }
+                            if (selected) {
+                                Box(Modifier.size(18.dp).clip(CircleShape).background(target.accent), contentAlignment = Alignment.Center) {
+                                    Glyph(GlyphKind.CHECK, target.accentOn, size = 11.dp, strokeWidth = 2.6.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// 底部导航（四套主题各自的导航样式）
+// ============================================================================
+
+private data class NavItem(val key: String, val label: String, val glyph: GlyphKind)
+
+private val NAV_ITEMS = listOf(
+    NavItem("local", "本地", GlyphKind.PIN),
+    NavItem("all", "全部", GlyphKind.GRID),
+    NavItem("fav", "收藏", GlyphKind.HEART),
+    NavItem("custom", "自定义", GlyphKind.PLUS),
+    NavItem("manage", "管理", GlyphKind.SLIDERS),
+)
+
+@Composable
+fun BottomNav(
+    theme: AppTheme,
+    tab: String,
+    onTab: (String) -> Unit,
+    badges: Map<String, Int>,
+    modifier: Modifier = Modifier,
+) {
+    val noIndication = remember { MutableInteractionSource() }
+    when (theme.id) {
+        ThemeId.INK -> Row(
+            modifier.fillMaxWidth().background(theme.navBg)
+                .drawBehind { drawLine(theme.navBorder, Offset(0f, 0f), Offset(size.width, 0f), 1f) }
+                .padding(top = 9.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NAV_ITEMS.forEach { item ->
+                val active = item.key == tab
+                val badge = badges[item.key] ?: 0
+                Column(
+                    Modifier.weight(1f).clickable(interactionSource = noIndication, indication = null) { onTab(item.key) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box {
+                        Glyph(item.glyph, if (active) theme.accent else theme.navInk, size = 21.dp, filled = active && item.glyph == GlyphKind.HEART, strokeWidth = 1.8.dp)
+                        if (badge > 0) {
+                            Box(Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-3).dp).size(6.dp).clip(CircleShape).background(theme.accent))
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Text(item.label, color = if (active) theme.navOnInk else theme.navInk, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp, maxLines = 1)
+                    Spacer(Modifier.height(3.dp))
+                    Box(Modifier.size(4.dp).clip(CircleShape).background(if (active) theme.accent else Color.Transparent))
+                }
+            }
+        }
+        ThemeId.GLASS -> Row(
+            modifier.fillMaxWidth().padding(horizontal = 14.dp).height(64.dp)
+                .cardSurface(theme, shape = RoundedCornerShape(26.dp), bg = theme.navBg, borderOverride = theme.navBorder, corner = 26.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NAV_ITEMS.forEach { item ->
+                val active = item.key == tab
+                val badge = badges[item.key] ?: 0
+                val shape = RoundedCornerShape(19.dp)
+                Row(
+                    Modifier.weight(1f).padding(horizontal = 2.dp).height(46.dp)
+                        .then(if (active) Modifier.background(Brush.horizontalGradient(listOf(Color(0xFF8E7BFF), Color(0xFFFF6B9A))), shape) else Modifier)
+                        .clickable(interactionSource = noIndication, indication = null) { onTab(item.key) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box {
+                        Glyph(item.glyph, if (active) Color.White else theme.navInk, size = 19.dp, filled = active && item.glyph == GlyphKind.HEART, strokeWidth = 1.8.dp)
+                        if (badge > 0 && !active) Box(Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp).size(6.dp).clip(CircleShape).background(theme.accent2))
+                    }
+                    if (active) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(item.label, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+        }
+        ThemeId.SIGNAL -> Row(
+            modifier.fillMaxWidth().background(theme.navBg)
+                .drawBehind { drawLine(theme.navBorder, Offset(0f, 0f), Offset(size.width, 0f), 2.dp.toPx()) }
+                .padding(horizontal = 8.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NAV_ITEMS.forEach { item ->
+                val active = item.key == tab
+                val shape = RoundedCornerShape(10.dp)
+                Column(
+                    Modifier.weight(1f).padding(horizontal = 3.dp)
+                        .then(if (active) Modifier.hardShadowLayer(theme, 10.dp, 2.dp) else Modifier)
+                        .clip(shape)
+                        .background(if (active) theme.navOnBg ?: theme.accent else Color.Transparent, shape)
+                        .then(if (active) Modifier.border(2.dp, theme.outline ?: theme.ink, shape) else Modifier)
+                        .clickable(interactionSource = noIndication, indication = null) { onTab(item.key) }
+                        .padding(vertical = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box {
+                        Glyph(item.glyph, if (active) Color.White else theme.navInk, size = 19.dp, filled = active && item.glyph == GlyphKind.HEART, strokeWidth = 2.1.dp)
+                        if (badges[item.key] ?: 0 > 0) Box(Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp).size(6.dp).clip(CircleShape).background(theme.accent2))
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(item.label, color = if (active) Color.White else theme.navInk, fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                }
+            }
+        }
+        else -> Row(
+            modifier.fillMaxWidth().background(theme.navBg).padding(top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            NAV_ITEMS.forEach { item ->
+                val active = item.key == tab
+                val badge = badges[item.key] ?: 0
+                Column(
+                    Modifier.weight(1f).clickable(interactionSource = noIndication, indication = null) { onTab(item.key) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box {
+                        Glyph(item.glyph, if (active) theme.accent else theme.navInk, size = 20.dp, filled = active && item.glyph == GlyphKind.HEART, strokeWidth = 1.7.dp)
+                        if (badge > 0) Box(Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp).size(6.dp).clip(CircleShape).background(theme.accent2))
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(if (active) item.label else item.label, color = if (active) theme.ink else theme.navInk, fontSize = 10.sp, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
+                    Spacer(Modifier.height(4.dp))
+                    Box(
+                        Modifier.width(16.dp).height(3.dp).clip(RoundedCornerShape(2.dp))
+                            .background(if (active) Brush.horizontalGradient(theme.spectrum) else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
+                    )
+                }
+            }
+        }
+    }
+}

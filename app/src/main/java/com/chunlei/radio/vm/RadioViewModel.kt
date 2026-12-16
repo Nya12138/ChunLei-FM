@@ -1,0 +1,1098 @@
+package com.chunlei.radio.vm
+
+import android.app.Application
+import android.content.ComponentName
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.chunlei.radio.data.Cats
+import com.chunlei.radio.data.DeadInfo
+import com.chunlei.radio.data.GeoLoc
+import com.chunlei.radio.data.Override
+import com.chunlei.radio.data.Province
+import com.chunlei.radio.data.RadioDb
+import com.chunlei.radio.data.RadioStore
+import com.chunlei.radio.data.ScanSummary
+import com.chunlei.radio.data.SavedUi
+import com.chunlei.radio.data.StationFmt
+import com.chunlei.radio.data.Station
+import com.chunlei.radio.geo.GeoLocator
+import com.chunlei.radio.player.PlaybackService
+import com.chunlei.radio.player.RadioBridge
+import com.chunlei.radio.probe.LinkProbe
+import com.chunlei.radio.theme.LauncherIcons
+import com.chunlei.radio.theme.ThemeId
+import org.json.JSONArray
+import org.json.JSONObject
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+
+enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
+
+data class ScanState(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val dead: Int = 0,
+    val skipped: Int = 0,
+    val current: String = "",
+)
+
+data class UiState(
+    val ready: Boolean = false,
+    val all: List<Station> = emptyList(),
+    val visible: List<Station> = emptyList(),
+    val provs: List<Province> = emptyList(),
+    val provOrder: Map<String, Int> = emptyMap(),
+    val geo: GeoLoc? = null,
+    val locating: Boolean = false,
+    val favs: Set<String> = emptySet(),
+    val recent: List<String> = emptyList(),
+    val presets: List<String?> = List(6) { null },
+    val hidden: Set<String> = emptySet(),
+    val deleted: Set<String> = emptySet(),
+    val dead: Map<String, DeadInfo> = emptyMap(),
+    val deadIgnored: Set<String> = emptySet(),
+    val custom: List<Station> = emptyList(),
+    val current: Station? = null,
+    val playback: Playback = Playback.IDLE,
+    val playbackNote: String = "",
+    val volume: Float = 0.8f,
+    val scan: ScanState = ScanState(),
+    val lastScan: ScanSummary? = null,
+    val sleepRemainSec: Int? = null,
+    val theme: String = "ink",
+)
+
+class RadioViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val application = app
+    private val db = RadioDb.load(app)
+    private val store = RadioStore(app)
+    private val locator = GeoLocator(app, db)
+
+    private val _ui = MutableStateFlow(
+        UiState(provs = db.provinces, provOrder = db.provOrder, volume = store.volume)
+    )
+    val ui: StateFlow<UiState> = _ui.asStateFlow()
+
+    /** 一次性提示消息（Toast） */
+    val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+
+    // ------------------------------------------------------------ 播放器
+    private var controller: MediaController? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var cands: List<String> = emptyList()
+    private var candIdx = 0
+    private var pendingStation: Station? = null
+    private var currentStation: Station? = null
+    private var tuneQueue: List<Station> = emptyList()
+    private var watchdog: Job? = null
+    private var playRun = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val saveRunnable = Runnable { store.save() }
+
+    // ------------------------------------------------------------ 体检 / 睡眠
+    private var scanJob: Job? = null
+    private var scanToken = 0
+    private var sleepJob: Job? = null
+
+    init {
+        refresh()
+        restoreLast()
+        connectController()
+        RadioBridge.onStep = { dir -> stepStation(dir) }
+        RadioBridge.onToggle = { togglePower() }
+        LauncherIcons.sync(app, store.theme)
+        autoLocateByIpOnFirstLaunch()
+    }
+
+    // ============================================================ 列表构建
+
+    private fun refresh() {
+        val builtin = db.stations.map { s ->
+            val ov = store.overrides[s.id]
+            if (ov == null) s else s.copy(
+                url = ov.url?.takeIf { it.isNotBlank() } ?: s.url,
+                alts = ov.alts?.takeIf { it.isNotEmpty() } ?: s.alts,
+                name = ov.name?.takeIf { it.isNotBlank() } ?: s.name,
+                cat = ov.cat?.takeIf { it.isNotBlank() } ?: s.cat,
+                freq = ov.freq ?: s.freq,
+                edited = true,
+            )
+        }
+        val custom = store.custom.map { it.copy(builtin = false, custom = true, edited = false) }
+        val all = builtin + custom
+        val hidden = store.hidden.toSet()
+        val deleted = store.deleted.toSet()
+        val visible = all.filter { it.id !in hidden && it.id !in deleted }
+        // 修正当前电台对象（可能被重新配置过）
+        currentStation = currentStation?.let { cur -> all.firstOrNull { it.id == cur.id } ?: cur }
+        _ui.update { st ->
+            st.copy(
+                ready = true,
+                all = all,
+                visible = visible,
+                provs = db.provinces,
+                provOrder = db.provOrder,
+                geo = store.geo,
+                favs = store.favs.toSet(),
+                recent = store.recent.toList(),
+                presets = store.presets.toList(),
+                hidden = hidden,
+                deleted = deleted,
+                dead = store.dead.toMap(),
+                deadIgnored = store.deadIgnored.toSet(),
+                custom = custom,
+                current = currentStation,
+                volume = store.volume,
+                lastScan = store.lastScan,
+                theme = store.theme,
+            )
+        }
+        updateQueue()
+    }
+
+    private fun restoreLast() {
+        val st = _ui.value.all.firstOrNull { it.id == store.last } ?: return
+        currentStation = st
+        _ui.update { it.copy(current = st) }
+    }
+
+    private fun station(id: String?): Station? = if (id == null) null else _ui.value.all.firstOrNull { it.id == id }
+
+    fun provName(id: String): String = db.provName(id)
+
+    // ============================================================ 播放控制
+
+    private fun connectController() {
+        val token = SessionToken(application, ComponentName(application, PlaybackService::class.java))
+        val future = MediaController.Builder(application, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            try {
+                val c = future.get()
+                controller = c
+                c.addListener(playerListener)
+                c.volume = _ui.value.volume
+                // 服务可能仍在播放别的台（通知控制台兜底切台 / 上次会话残留）：以实际播放项为准接管
+                if (c.currentMediaItem != null) {
+                    val activeId = c.currentMediaItem?.mediaId.orEmpty()
+                    if (activeId.isNotBlank() && activeId != currentStation?.id) {
+                        station(activeId)?.let { st ->
+                            currentStation = st
+                            store.last = st.id
+                            store.save()
+                            refresh()
+                        }
+                    }
+                    when {
+                        c.playbackState == Player.STATE_BUFFERING -> _ui.update { it.copy(playback = Playback.LOADING) }
+                        c.isPlaying -> _ui.update { it.copy(playback = Playback.PLAYING) }
+                        c.playWhenReady -> _ui.update { it.copy(playback = Playback.LOADING) }
+                        else -> _ui.update { it.copy(playback = Playback.PAUSED, playbackNote = "") }
+                    }
+                    // 把当前主题/频率写回播放项元数据，保证通知控制台与界面一致
+                    refreshMediaMetadata()
+                }
+                val p = pendingStation
+                if (p != null) {
+                    pendingStation = null
+                    reallyPlay(p)
+                }
+            } catch (e: Exception) {
+                _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "播放服务未就绪") }
+            }
+        }, ContextCompat.getMainExecutor(application))
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            when (playbackState) {
+                Player.STATE_BUFFERING -> {
+                    _ui.update { it.copy(playback = Playback.LOADING) }
+                    armWatchdog(playRun)
+                }
+                Player.STATE_READY -> {
+                    watchdog?.cancel()
+                    val playing = controller?.playWhenReady == true
+                    _ui.update { it.copy(playback = if (playing) Playback.PLAYING else Playback.PAUSED) }
+                }
+                Player.STATE_ENDED -> {
+                    if (currentStation != null) tryNextCandidate("播放结束")
+                }
+                Player.STATE_IDLE -> {
+                    // stop() 或尚未准备
+                }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _ui.update { st ->
+                when {
+                    isPlaying -> st.copy(playback = Playback.PLAYING, playbackNote = "")
+                    st.playback == Playback.PLAYING -> st.copy(playback = Playback.PAUSED)
+                    else -> st
+                }
+            }
+            if (isPlaying) watchdog?.cancel()
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            if (currentStation == null) return
+            tryNextCandidate(describe(error))
+        }
+    }
+
+    private fun describe(e: PlaybackException): String = when (e.errorCode) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> "源站返回错误状态"
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "连接超时或网络不可用"
+        PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND -> "地址不存在"
+        PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE -> "返回内容不是音频流"
+        PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
+        PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "流格式无法解析"
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED -> "解码失败"
+        else -> "播放失败"
+    }
+
+    /** 兜底看门狗：长时间卡在缓冲 → 自动切下一条候选线路 */
+    private fun armWatchdog(run: Int) {
+        watchdog?.cancel()
+        watchdog = viewModelScope.launch {
+            delay(14_000)
+            if (run == playRun && _ui.value.playback == Playback.LOADING) {
+                tryNextCandidate("连接超时")
+            }
+        }
+    }
+
+    private fun tryNextCandidate(reason: String) {
+        val next = candIdx + 1
+        if (next < cands.size) {
+            playCandidate(next)
+        } else {
+            watchdog?.cancel()
+            _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "$reason · 线路均不可用") }
+        }
+    }
+
+    /** 选台并播放 */
+    fun play(st: Station) {
+        // 最近播放记录
+        store.recent.remove(st.id)
+        store.recent.add(0, st.id)
+        while (store.recent.size > 20) store.recent.removeAt(store.recent.size - 1)
+        store.last = st.id
+        scheduleSave()
+        currentStation = st
+        _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
+        val c = controller
+        if (c == null) {
+            pendingStation = st
+            return
+        }
+        reallyPlay(st)
+    }
+
+    private fun reallyPlay(st: Station) {
+        val list = st.candidates
+        if (list.isEmpty()) {
+            _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "未配置有效的流地址") }
+            return
+        }
+        cands = list
+        candIdx = 0
+        playRun++
+        playCandidate(0)
+    }
+
+    private fun playCandidate(i: Int) {
+        val c = controller ?: return
+        val st = currentStation ?: return
+        if (i >= cands.size) {
+            _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "线路均不可用") }
+            return
+        }
+        candIdx = i
+        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i") }
+        val meta = buildMeta(st)
+        val item = MediaItem.Builder()
+            .setUri(cands[i])
+            .setMediaId(st.id)
+            .setMediaMetadata(meta)
+            .build()
+        runCatching {
+            c.setMediaItem(item)
+            c.prepare()
+            c.play()
+            c.volume = _ui.value.volume
+        }.onFailure {
+            _ui.update { s -> s.copy(playback = Playback.ERROR, playbackNote = "播放器调用失败") }
+        }
+        armWatchdog(playRun)
+    }
+
+    /** 播放项元数据：标题/副标题 + 通知与控制台需要的扩展字段（波段、频率、当前主题） */
+    private fun buildMeta(st: Station): MediaMetadata = MediaMetadata.Builder()
+        .setTitle(st.name)
+        .setArtist(artistOf(st))
+        .setExtras(Bundle().apply {
+            putString("theme", store.theme)
+            putString("band", StationFmt.bandOf(st))
+            putString("freq", StationFmt.freqText(st))
+        })
+        .build()
+
+    /** 切换主题后热更新当前播放项元数据，让通知控制台立即换肤（不打断播放） */
+    private fun refreshMediaMetadata() {
+        val c = controller ?: return
+        val item = c.currentMediaItem ?: return
+        val st = currentStation ?: return
+        runCatching {
+            c.replaceMediaItem(c.currentMediaItemIndex, item.buildUpon().setMediaMetadata(buildMeta(st)).build())
+        }
+    }
+
+    /** 切换界面主题（同时切换桌面图标与通知控制台样式） */
+    fun setTheme(key: String) {
+        val id = ThemeId.of(key)
+        if (store.theme == id.key) return
+        store.theme = id.key
+        store.saveSync()
+        refresh()
+        runCatching { LauncherIcons.apply(application, id.key) }
+        refreshMediaMetadata()
+        messages.tryEmit("已切换主题「${id.label}」，桌面图标与通知控制台同步更新")
+    }
+
+    /** 本地队列（本市 → 本省省级 → 央广），供通知控制台与首页“上台/下台”共用同一顺序 */
+    private fun buildLocalQueue(): List<Station> {
+        val v = _ui.value.visible
+        val g = store.geo
+        val list = ArrayList<Station>()
+        if (g != null) {
+            list.addAll(v.filter { it.prov == g.prov && g.city.isNotBlank() && it.city == g.city }.sortedBy { it.name })
+            list.addAll(v.filter { it.prov == g.prov && it.city.isBlank() }.sortedBy { it.name })
+        }
+        list.addAll(v.filter { it.prov == "cn" }.sortedBy { it.name })
+        return if (list.isEmpty()) v.sortedBy { it.name } else list
+    }
+
+    /** 把当前本地队列快照写给通知控制台兜底切台用 */
+    private fun updateQueue() {
+        val q = buildLocalQueue()
+        tuneQueue = q
+        val arr = JSONArray()
+        q.take(80).forEach { st ->
+            arr.put(JSONObject().apply {
+                put("id", st.id)
+                put("name", st.name)
+                put("url", st.candidates.firstOrNull() ?: st.url)
+                put("sub", artistOf(st))
+                put("band", StationFmt.bandOf(st))
+                put("freq", StationFmt.freqText(st))
+            })
+        }
+        RadioBridge.saveQueue(application, arr.toString())
+    }
+
+    /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
+    fun stepStation(dir: Int) {
+        val q = tuneQueue.ifEmpty { buildLocalQueue() }
+        if (q.isEmpty()) {
+            messages.tryEmit("频道簿里还没有可播放的电台")
+            return
+        }
+        val idx = q.indexOfFirst { it.id == currentStation?.id }
+        val next = if (idx < 0) (if (dir > 0) 0 else q.lastIndex) else (((idx + dir) % q.size) + q.size) % q.size
+        play(q[next])
+    }
+
+    fun artistOf(st: Station): String {
+        val prov = db.provName(st.prov)
+        val sb = StringBuilder(prov)
+        if (st.city.isNotBlank()) sb.append(" · ").append(st.city)
+        sb.append(" · ").append(Cats.label(st.cat))
+        return sb.toString()
+    }
+
+    /** 电源键：播放 / 暂停 / 恢复 / 重新起播 */
+    fun togglePower() {
+        val st = _ui.value
+        val c = controller
+        when (st.playback) {
+            Playback.PLAYING, Playback.LOADING -> c?.pause()
+            Playback.PAUSED -> c?.play()
+            Playback.IDLE, Playback.ERROR -> {
+                val target = currentStation
+                    ?: station(store.last)
+                    ?: pickInitialStation()
+                if (target != null) play(target) else messages.tryEmit("频道簿里还没有可播放的电台")
+            }
+        }
+    }
+
+    private fun pickInitialStation(): Station? {
+        val g = store.geo
+        val v = _ui.value.visible
+        if (g != null) {
+            v.firstOrNull { it.prov == g.prov && g.city.isNotBlank() && it.city == g.city }?.let { return it }
+            v.firstOrNull { it.prov == g.prov && it.city.isBlank() }?.let { return it }
+        }
+        return v.firstOrNull { it.prov == "cn" } ?: v.firstOrNull()
+    }
+
+    fun stopPlayback() {
+        watchdog?.cancel()
+        runCatching { controller?.stop() }
+        _ui.update { it.copy(playback = Playback.IDLE, playbackNote = "") }
+    }
+
+    // ============================================================ 音量 / 睡眠定时
+
+    fun setVolume(v: Float) {
+        val nv = v.coerceIn(0f, 1f)
+        store.volume = nv
+        controller?.volume = nv
+        _ui.update { it.copy(volume = nv) }
+        scheduleSave()
+    }
+
+    /** 音量旋钮：在当前音量基础上增减 */
+    fun nudgeVolume(delta: Float) {
+        setVolume(_ui.value.volume + delta)
+    }
+
+    /** 探测单个地址（失效电台重新配置面板使用） */
+    suspend fun probeUrl(url: String): LinkProbe.ProbeResult = LinkProbe.check(url)
+
+    /** 保存重新配置（失效电台面板 / 手动编辑）：自定义台写回自定义列表，内置台写本地覆盖，并恢复显示 */
+    fun saveReconfigured(st: Station, name: String, url: String, cat: String, alts: List<String>, freq: String = st.freq) {
+        val u = url.trim()
+        val nm = name.trim().ifEmpty { st.name }
+        val cleanAlts = alts.map { it.trim() }.filter { it.startsWith("http") && it != u }.distinct()
+        if (st.custom) {
+            val i = store.custom.indexOfFirst { it.id == st.id }
+            if (i >= 0) {
+                store.custom[i] = store.custom[i].copy(
+                    name = nm, url = u, cat = cat.ifBlank { st.cat }, alts = cleanAlts, freq = freq.trim(),
+                )
+            }
+        } else {
+            store.overrides[st.id] = Override(
+                url = u.ifEmpty { null }, alts = cleanAlts,
+                name = nm.ifEmpty { null }, cat = cat.ifBlank { null },
+                freq = store.overrides[st.id]?.freq,
+            )
+        }
+        store.dead.remove(st.id)
+        store.deadIgnored.remove(st.id)
+        store.hidden.remove(st.id)
+        store.save()
+        refresh()
+        messages.tryEmit("已保存并恢复「$nm」")
+    }
+
+    fun setSleep(minutes: Int) {
+        sleepJob?.cancel()
+        sleepJob = null
+        if (minutes <= 0) {
+            _ui.update { it.copy(sleepRemainSec = null) }
+            controller?.volume = _ui.value.volume
+            return
+        }
+        val until = System.currentTimeMillis() + minutes * 60_000L
+        sleepJob = viewModelScope.launch {
+            while (isActive) {
+                val remain = until - System.currentTimeMillis()
+                if (remain <= 0) break
+                _ui.update { it.copy(sleepRemainSec = ((remain + 999) / 1000).toInt()) }
+                // 最后 15 秒音量渐隐
+                if (remain <= 15_000) {
+                    controller?.volume = _ui.value.volume * (remain / 15_000f).coerceIn(0f, 1f)
+                }
+                delay(500)
+            }
+            controller?.let { c ->
+                runCatching { c.stop() }
+                c.volume = _ui.value.volume
+            }
+            _ui.update { it.copy(sleepRemainSec = null, playback = Playback.IDLE, playbackNote = "") }
+            messages.tryEmit("睡眠定时已到，已停止播放")
+        }
+    }
+
+    // ============================================================ 界面位置（关闭重开恢复）
+
+    /** 读取上次的界面位置（AppRoot 初始化滚动状态用） */
+    fun savedUi(): SavedUi = SavedUi(
+        tab = store.uiTab,
+        chip = store.uiChip,
+        listIndex = store.uiListIndex,
+        listOffset = store.uiListOffset,
+        cardsIndex = store.uiCardsIndex,
+        cardsOffset = store.uiCardsOffset,
+    )
+
+    /** 记录界面位置（切页 / 滚动后调用，延迟落盘；下一次打开 App 时还原） */
+    fun persistUiPosition(tab: String, chip: String, listIndex: Int, listOffset: Int, cardsIndex: Int, cardsOffset: Int) {
+        val s = store
+        if (s.uiTab == tab && s.uiChip == chip && s.uiListIndex == listIndex && s.uiListOffset == listOffset &&
+            s.uiCardsIndex == cardsIndex && s.uiCardsOffset == cardsOffset
+        ) return
+        s.uiTab = tab
+        s.uiChip = chip
+        s.uiListIndex = listIndex
+        s.uiListOffset = listOffset
+        s.uiCardsIndex = cardsIndex
+        s.uiCardsOffset = cardsOffset
+        scheduleSave()
+    }
+
+    // ============================================================ 收藏 / 预设 / 增删改
+
+    fun toggleFav(id: String) {
+        if (store.favs.contains(id)) store.favs.remove(id) else store.favs.add(id)
+        store.save()
+        refresh()
+    }
+
+    fun setPreset(index: Int, id: String?) {
+        if (index !in 0..5) return
+        store.presets[index] = id
+        store.save()
+        refresh()
+        messages.tryEmit(if (id == null) "已清空预设 ${index + 1}" else "已存入预设 ${index + 1}")
+    }
+
+    fun hide(id: String) {
+        store.dead.remove(id) // 手动隐藏不再标记为失效
+        store.hidden.add(id)
+        store.save()
+        refresh()
+        messages.tryEmit("已隐藏，可在「管理 → 已隐藏」恢复")
+    }
+
+    fun unhide(id: String) {
+        store.hidden.remove(id)
+        store.save()
+        refresh()
+    }
+
+    fun deleteStation(id: String) {
+        store.hidden.remove(id)
+        store.favs.remove(id)
+        for (i in 0..5) if (store.presets[i] == id) store.presets[i] = null
+        store.deleted.add(id)
+        store.dead.remove(id)
+        if (currentStation?.id == id) {
+            stopPlayback()
+            currentStation = null
+            _ui.update { it.copy(current = null) }
+            store.last = null
+        }
+        store.save()
+        refresh()
+        messages.tryEmit("已移入回收站，可在「管理 → 已删除」恢复")
+    }
+
+    /** 从回收站恢复 */
+    fun restoreDeleted(id: String) {
+        store.deleted.remove(id)
+        store.save()
+        refresh()
+    }
+
+    /** 彻底移除（回收站里清掉） */
+    fun purge(id: String) {
+        store.deleted.remove(id)
+        store.hidden.remove(id)
+        store.favs.remove(id)
+        for (i in 0..5) if (store.presets[i] == id) store.presets[i] = null
+        store.custom.removeAll { it.id == id }
+        store.overrides.remove(id)
+        store.dead.remove(id)
+        store.deadIgnored.remove(id)
+        store.save()
+        refresh()
+    }
+
+    /** 新增或修改自定义电台 */
+    fun saveCustom(st: Station) {
+        val existing = store.custom.indexOfFirst { it.id == st.id }
+        val clean = st.copy(
+            builtin = false, custom = true, edited = false,
+            freq = StationFmt.normalizeInput(st.freq).orEmpty(),
+            alts = st.alts.map { it.trim() }.filter { it.startsWith("http") }.distinct(),
+        )
+        if (existing >= 0) store.custom[existing] = clean else {
+            store.seq += 1
+            store.custom.add(clean.copy(id = if (clean.id.isBlank() || clean.id.startsWith("new-")) "cus-${System.currentTimeMillis().toString(36)}" else clean.id))
+        }
+        store.save()
+        refresh()
+        messages.tryEmit(if (existing >= 0) "已保存修改" else "已添加到「自定义」")
+    }
+
+    fun newCustomId(): String = "new-${System.currentTimeMillis().toString(36)}"
+
+    /** 重新配置内置电台（写入本地覆盖），并自动解除失效/隐藏状态 */
+    fun saveOverride(id: String, name: String?, url: String, cat: String?, alts: List<String>, freqField: String? = null) {
+        val cleanAlts = alts.map { it.trim() }.filter { it.startsWith("http") && it != url.trim() }.distinct()
+        val prev = store.overrides[id]
+        val baseNorm = StationFmt.normalizeInput(db.stations.firstOrNull { it.id == id }?.freq.orEmpty()) ?: ""
+        val freqOv: String? = when {
+            freqField == null -> prev?.freq
+            else -> {
+                val norm = StationFmt.normalizeInput(freqField) ?: prev?.freq ?: ""
+                if (norm == baseNorm) null else norm   // 与内置默认一致 → 不覆盖；空串表示显式清除
+            }
+        }
+        store.overrides[id] = Override(
+            url = url.trim().ifEmpty { null },
+            alts = cleanAlts,
+            name = name?.trim()?.ifEmpty { null },
+            cat = cat?.trim()?.ifEmpty { null },
+            freq = freqOv,
+        )
+        store.dead.remove(id)
+        store.deadIgnored.remove(id)
+        store.hidden.remove(id)
+        store.save()
+        refresh()
+        messages.tryEmit("已保存配置并恢复显示")
+    }
+
+    /**
+     * 用户手动设置频率（内置台写本地覆盖；自定义台直接改）。
+     * raw 为空 = 清除频点；"FM100.4" / "AM846" / "100.4" / "846" 由 StationFmt.normalizeInput 规范化。
+     */
+    fun saveStationFreq(st: Station, raw: String) {
+        val norm = StationFmt.normalizeInput(raw)
+        if (norm == null) {
+            messages.tryEmit("频率格式不对：FM 87.5–108.5，AM 500–1700（整数）")
+            return
+        }
+        if (st.custom) {
+            val i = store.custom.indexOfFirst { it.id == st.id }
+            if (i >= 0) store.custom[i] = store.custom[i].copy(freq = norm)
+        } else {
+            val prev = store.overrides[st.id]
+            val baseNorm = StationFmt.normalizeInput(db.stations.firstOrNull { it.id == st.id }?.freq.orEmpty()) ?: ""
+            val ovFreq: String? = when {
+                norm == baseNorm -> null       // 和内置默认一致 → 回到继承
+                else -> norm                    // 含 ""（显式清除）
+            }
+            val next = Override(url = prev?.url, alts = prev?.alts, name = prev?.name, cat = prev?.cat, freq = ovFreq)
+            if (next.url == null && next.alts == null && next.name == null && next.cat == null && next.freq == null) {
+                store.overrides.remove(st.id)
+            } else {
+                store.overrides[st.id] = next
+            }
+        }
+        store.save()
+        refresh()
+        if (_ui.value.current?.id == st.id) refreshMediaMetadata()
+        messages.tryEmit(if (norm.isEmpty()) "已清除「${st.name}」的频点" else "已设置「${st.name}」频点：$norm")
+    }
+
+    fun resetOverride(id: String) {
+        store.overrides.remove(id)
+        store.dead.remove(id)
+        store.deadIgnored.remove(id)
+        store.hidden.remove(id)
+        store.save()
+        refresh()
+        messages.tryEmit("已恢复内置默认配置")
+    }
+
+    /** 标记失效（手动） */
+    fun markDead(id: String) {
+        val st = station(id) ?: return
+        store.dead[id] = DeadInfo(System.currentTimeMillis(), st.candidates.firstOrNull() ?: "", "手动标记")
+        store.hidden.add(id)
+        store.save()
+        refresh()
+    }
+
+    /** 忽略失效标记：恢复显示、不再视为失效 */
+    fun ignoreDead(id: String) {
+        store.dead.remove(id)
+        store.hidden.remove(id)
+        store.deadIgnored.add(id)
+        store.save()
+        refresh()
+        messages.tryEmit("已忽略失效标记并恢复显示")
+    }
+
+    fun ignoreAllDead() {
+        val ids = store.dead.keys.toList()
+        ids.forEach { id ->
+            store.dead.remove(id)
+            store.hidden.remove(id)
+            store.deadIgnored.add(id)
+        }
+        store.save()
+        refresh()
+        messages.tryEmit("已恢复 ${ids.size} 个失效电台的显示")
+    }
+
+    // ============================================================ 自定义批量导入（M3U）
+
+    /** 解析 M3U/M3U8 文本：#EXTINF 行取名称，下一行非 # 开头的为地址 */
+    fun parseM3u(text: String): List<Pair<String, String>> {
+        val out = ArrayList<Pair<String, String>>()
+        var pendingName: String? = null
+        for (raw in text.split('\n')) {
+            val line = raw.trim()
+            if (line.isEmpty()) continue
+            if (line.startsWith("#EXTINF")) {
+                pendingName = line.substringAfter(',', "").trim().ifEmpty { "未命名电台" }
+            } else if (!line.startsWith("#")) {
+                if (line.startsWith("http://") || line.startsWith("https://")) {
+                    out.add((pendingName ?: "未命名电台").take(30) to line)
+                    pendingName = null
+                }
+            }
+        }
+        return out
+    }
+
+    fun importM3u(text: String): Int {
+        val items = parseM3u(text)
+        if (items.isEmpty()) return 0
+        var n = 0
+        items.forEach { (name, url) ->
+            if (store.custom.any { it.url == url }) return@forEach
+            store.seq += 1
+            store.custom.add(
+                Station(
+                    id = "cus-${System.currentTimeMillis().toString(36)}-${store.seq}",
+                    name = name, prov = "other", city = "", cat = guessCat(name), url = url,
+                    alts = emptyList(), src = "import", freq = "", builtin = false, custom = true,
+                )
+            )
+            n++
+        }
+        store.save()
+        refresh()
+        return n
+    }
+
+    private fun guessCat(name: String): String = when {
+        name.contains("交通") || name.contains("汽车") || name.contains("车") -> "traffic"
+        name.contains("音乐") || name.contains("金曲") -> "music"
+        name.contains("经济") || name.contains("财经") || name.contains("股市") -> "econ"
+        name.contains("文艺") || name.contains("戏曲") || name.contains("故事") || name.contains("评书") -> "culture"
+        name.contains("体育") -> "sports"
+        name.contains("乡村") || name.contains("农村") -> "rural"
+        name.contains("新闻") || name.contains("综合") -> "news"
+        else -> "other"
+    }
+
+    // ============================================================ 定位
+
+    private fun autoLocateByIpOnFirstLaunch() {
+        if (store.geo != null) return
+        viewModelScope.launch {
+            val loc = runCatching { locator.locateByIp() }.getOrNull() ?: return@launch
+            if (store.geo == null) {
+                store.geo = loc
+                store.save()
+                refresh()
+                messages.tryEmit("已按网络位置筛选：${regionName(loc)}")
+            }
+        }
+    }
+
+    fun regionName(loc: GeoLoc): String {
+        val p = db.provName(loc.prov)
+        return if (loc.city.isNotBlank()) "$p · ${loc.city}" else p
+    }
+
+    /** 点击「定位本地」：系统定位 → 失败退回 IP 定位 */
+    fun locate() {
+        if (_ui.value.locating) return
+        _ui.update { it.copy(locating = true) }
+        viewModelScope.launch {
+            var loc: GeoLoc? = null
+            if (locator.hasLocationPermission()) {
+                loc = runCatching { locator.locateGps() }.getOrNull()
+            }
+            if (loc == null) loc = runCatching { locator.locateByIp() }.getOrNull()
+            if (loc != null) {
+                store.geo = loc
+                store.save()
+                refresh()
+                messages.tryEmit("已定位：${regionName(loc)}（${locSrcLabel(loc.src)}）")
+            } else {
+                messages.tryEmit("定位失败：请检查定位权限或网络，也可手动选择省份")
+            }
+            _ui.update { it.copy(locating = false) }
+        }
+    }
+
+    fun locSrcLabel(src: String): String = when (src) {
+        "gps" -> "系统定位"
+        "ip" -> "网络位置"
+        else -> "手动选择"
+    }
+
+    fun setGeoManual(prov: String, city: String = "") {
+        store.geo = GeoLoc(prov = prov, city = city, src = "manual")
+        store.save()
+        refresh()
+        messages.tryEmit("已切换到：${regionName(GeoLoc(prov, city))}")
+    }
+
+    fun clearGeo() {
+        store.geo = null
+        store.save()
+        refresh()
+    }
+
+    // ============================================================ 失效检测（体检）
+
+    /**
+     * 体检单个电台：依次尝试候选线路（主线路 + 备用源），
+     * 若主线路失效但备用可用，会自动写入本地覆盖（相当于自动重新配置）。
+     * 返回对用户可读的结果说明。
+     */
+    suspend fun retestStation(st: Station, updateStore: Boolean = true): String {
+        val urls = st.candidates
+        if (urls.isEmpty()) return "未配置有效的流地址"
+        var okUrl: String? = null
+        var lastNote = ""
+        for (u in urls) {
+            val r = LinkProbe.check(u)
+            if (r.ok) {
+                okUrl = u
+                break
+            } else {
+                lastNote = r.note.ifEmpty { "不可用" }
+            }
+        }
+        if (updateStore) {
+            if (okUrl != null) {
+                if (okUrl != urls.first()) {
+                    // 自动切换到可用备用线路（自定义台写回自定义列表，内置台写本地覆盖）
+                    applyReconfiguredUrl(st, okUrl, urls.filter { it != okUrl })
+                }
+                store.dead.remove(st.id)
+                store.deadIgnored.remove(st.id)
+                store.hidden.remove(st.id)
+                store.save()
+                refresh()
+            } else {
+                store.dead[st.id] = DeadInfo(System.currentTimeMillis(), urls.first(), lastNote)
+                store.hidden.add(st.id)
+                store.save()
+                refresh()
+            }
+        }
+        return if (okUrl != null) "线路可用" + (if (okUrl != urls.first()) "（已改用备用源）" else "") else "不可用：$lastNote"
+    }
+
+    /** 将重新配置后的线路写回：自定义台改自定义项，内置台写本地覆盖 */
+    private fun applyReconfiguredUrl(st: Station, url: String, alts: List<String>) {
+        if (st.custom) {
+            val i = store.custom.indexOfFirst { it.id == st.id }
+            if (i >= 0) store.custom[i] = store.custom[i].copy(url = url, alts = alts)
+        } else {
+            val prev = store.overrides[st.id]
+            store.overrides[st.id] = Override(url = url, alts = alts, name = prev?.name, cat = prev?.cat, freq = prev?.freq)
+        }
+    }
+
+    /** 一键体检：测试当前显示的电台 + 已标记失效的电台（若复活则自动恢复），全失效的自动隐藏 */
+    fun startScan() {
+        if (_ui.value.scan.running) return
+        val state = _ui.value
+        val targets = LinkedHashMap<String, Station>()
+        state.visible.forEach { targets[it.id] = it }
+        state.all.filter { it.id in state.dead }.forEach { targets[it.id] = it }
+        val testable = targets.values.filter { it.candidates.isNotEmpty() && it.id !in state.deleted }
+        val skipped = targets.size - testable.size
+        if (testable.isEmpty()) {
+            messages.tryEmit("没有可检测的电台")
+            return
+        }
+        val token = ++scanToken
+        _ui.update { it.copy(scan = ScanState(running = true, total = testable.size, skipped = skipped)) }
+        scanJob = viewModelScope.launch {
+            val deadFound = java.util.Collections.synchronizedList(ArrayList<Station>())
+            val sem = Semaphore(6)
+            try {
+                coroutineScope {
+                    testable.map { st ->
+                        async {
+                            sem.withPermit {
+                                val urls = st.candidates.take(3)
+                                var okUrl: String? = null
+                                var note = ""
+                                for (u in urls) {
+                                    val r = LinkProbe.check(u)
+                                    if (r.ok) {
+                                        okUrl = u
+                                        break
+                                    }
+                                    note = r.note.ifEmpty { "不可用" }
+                                }
+                                withContext(Dispatchers.Main) {
+                                    if (scanToken != token) return@withContext
+                                    val wasDead = state.dead.containsKey(st.id)
+                                    if (okUrl != null) {
+                                        if (okUrl != urls.first()) {
+                                            applyReconfiguredUrl(st, okUrl, urls.filter { it != okUrl })
+                                        }
+                                        if (wasDead) {
+                                            // 之前标记失效的台复活：解除失效并恢复显示
+                                            store.dead.remove(st.id)
+                                            store.hidden.remove(st.id)
+                                        }
+                                    } else {
+                                        deadFound.add(st)
+                                        store.dead[st.id] = DeadInfo(System.currentTimeMillis(), urls.first(), note)
+                                        store.hidden.add(st.id)
+                                    }
+                                    _ui.update { s ->
+                                        s.copy(
+                                            scan = s.scan.copy(
+                                                done = s.scan.done + 1,
+                                                dead = deadFound.size,
+                                                current = st.name,
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                if (scanToken != token) return@launch
+                val summary = ScanSummary(System.currentTimeMillis(), testable.size, deadFound.size, skipped)
+                store.lastScan = summary
+                store.save()
+                refresh()
+                _ui.update { it.copy(scan = it.scan.copy(running = false), lastScan = summary) }
+                messages.tryEmit(
+                    if (deadFound.isEmpty()) "体检完成：共测试 ${testable.size} 台，全部可用"
+                    else "体检完成：测试 ${testable.size} 台，失效 ${deadFound.size} 台已自动隐藏，可到「管理 → 失效电台」重新配置"
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                store.save()
+                refresh()
+                _ui.update { it.copy(scan = it.scan.copy(running = false)) }
+                messages.tryEmit("已停止体检")
+            }
+        }
+    }
+
+    fun cancelScan() {
+        scanToken++
+        scanJob?.cancel()
+        scanJob = null
+        _ui.update { it.copy(scan = it.scan.copy(running = false)) }
+    }
+
+    /** 自动为失效电台换用可用的备用源 */
+    fun autoFixDead() {
+        val list = _ui.value.all.filter { it.id in store.dead && it.id !in store.deleted }
+        if (list.isEmpty()) {
+            messages.tryEmit("当前没有失效电台")
+            return
+        }
+        viewModelScope.launch {
+            var fixed = 0
+            for (st in list) {
+                val tried = LinkedHashSet<String>()
+                st.candidates.forEach { tried.add(it) }
+                st.alts.forEach { tried.add(it) }
+                // 优先尝试内置备用源（若当前 url 已是覆盖后的地址，则从剩余候选中找）
+                var ok: String? = null
+                for (u in tried) {
+                    if (u == st.url && st.edited) continue
+                    val r = LinkProbe.check(u, 7000)
+                    if (r.ok) {
+                        ok = u
+                        break
+                    }
+                }
+                if (ok != null) {
+                    applyReconfiguredUrl(st, ok, tried.filter { it != ok }.toList())
+                    store.dead.remove(st.id)
+                    store.hidden.remove(st.id)
+                    fixed++
+                }
+            }
+            store.save()
+            refresh()
+            messages.tryEmit(if (fixed > 0) "已为 $fixed 个失效电台换用可用线路" else "备用线路也不可用，请手动填写新地址")
+        }
+    }
+
+    // ============================================================ 备份 / 恢复
+
+    fun exportJson(): String = store.toJson().toString(1)
+
+    fun importJson(text: String): Boolean {
+        val ok = store.importJson(text)
+        if (ok) refresh()
+        return ok
+    }
+
+    fun resetLibrary() {
+        stopPlayback()
+        store.resetAll()
+        currentStation = null
+        refresh()
+        messages.tryEmit("已恢复到初始内置电台库")
+    }
+
+    // ============================================================ 其它
+
+    private fun scheduleSave() {
+        mainHandler.removeCallbacks(saveRunnable)
+        mainHandler.postDelayed(saveRunnable, 400)
+    }
+
+    override fun onCleared() {
+        watchdog?.cancel()
+        scanJob?.cancel()
+        sleepJob?.cancel()
+        mainHandler.removeCallbacks(saveRunnable)
+        RadioBridge.onStep = null
+        RadioBridge.onToggle = null
+        store.save()
+        runCatching { controller?.release() }
+        controller = null
+        super.onCleared()
+    }
+}

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>Concept 1 — INK 墨夜调频</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:390px;height:844px;overflow:hidden}
+body{
+  font-family:"Microsoft YaHei UI","Microsoft YaHei","Segoe UI",sans-serif;color:#F2F4F8;position:relative;
+  background:
+    radial-gradient(120% 52% at 82% -6%, rgba(255,90,60,.22), transparent 62%),
+    radial-gradient(80% 44% at 0% 104%, rgba(80,116,255,.13), transparent 60%),
+    #0B0E13;
+  padding:0 20px;
+}
+.num{font-family:"Bahnschrift","DIN Alternate","Segoe UI",sans-serif}
+button{font:inherit;color:inherit;background:none;border:0}
+/* status bar */
+.sb{height:44px;display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:600;color:#AEB7C6;letter-spacing:.4px}
+.sb .r{display:flex;align-items:center;gap:6px}
+.sb .sig{display:flex;gap:2px;align-items:flex-end;height:10px}
+.sb .sig i{width:3px;background:#AEB7C6;border-radius:1px}
+/* header */
+.top{height:36px;display:flex;align-items:center;justify-content:space-between}
+.eyebrow{display:flex;align-items:center;gap:8px;font-size:11px;letter-spacing:2.2px;color:#8D97A8;font-weight:600}
+.eyebrow i{width:7px;height:7px;border-radius:50%;background:#FF5A3C;box-shadow:0 0 0 4px rgba(255,90,60,.16);animation:pulse 1.6s infinite}
+@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(255,90,60,.05)}}
+.top-r{display:flex;align-items:center;gap:10px}
+.iconbtn{width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.04)}
+.iconbtn svg{width:15px;height:15px;stroke:#D5DCE6;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.avatar{width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#FF7A5C,#FFB05C);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px;color:#1A0E08}
+/* hero */
+.hero{margin-top:10px}
+.freqrow{display:flex;align-items:flex-start;gap:10px}
+.band{margin-top:12px;font-size:11px;font-weight:700;letter-spacing:1.6px;color:#FF6A4D;border:1px solid rgba(255,106,77,.55);border-radius:5px;padding:2px 6px}
+.freq{font-size:108px;line-height:.88;font-weight:600;letter-spacing:-4px;text-shadow:0 0 46px rgba(255,90,60,.28)}
+.station{margin-top:8px;display:flex;align-items:baseline;gap:8px}
+.station h1{font-size:27px;font-weight:700;letter-spacing:.5px}
+.station .hz{font-size:11px;color:#8D97A8}
+.meta{margin-top:5px;font-size:12.5px;color:#8D97A8;letter-spacing:.3px}
+.meta b{color:#C9D1DD;font-weight:500}
+/* wave */
+.wave{height:52px;display:flex;align-items:center;gap:3px;margin-top:14px}
+.wave i{display:block;flex:1;border-radius:2px;background:linear-gradient(180deg,#FF7A5C,#FF5A3C 55%,rgba(255,90,60,.25));min-height:4px;opacity:.92}
+.wave i.off{background:rgba(255,255,255,.1);opacity:1}
+/* controls */
+.controls{display:flex;align-items:center;gap:14px;margin-top:14px}
+.mini{width:40px;height:40px;border-radius:50%;border:1px solid rgba(255,255,255,.12);display:flex;align-items:center;justify-content:center}
+.mini svg{width:15px;height:15px;fill:#D5DCE6}
+.play{width:68px;height:68px;border-radius:50%;background:linear-gradient(150deg,#FF7A55,#FF4E31);display:flex;align-items:center;justify-content:center;box-shadow:0 12px 30px rgba(255,82,50,.38), inset 0 1px 0 rgba(255,255,255,.35)}
+.pause{display:flex;gap:6px}
+.pause i{width:6px;height:22px;background:#1A0D07;border-radius:2px}
+.ghost{width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:19px;color:#C9D1DD}
+.ghost.on{color:#FF5A3C}
+.spacer{flex:1}
+.vol{display:flex;align-items:center;gap:10px;margin-top:14px;font-size:11px;color:#8D97A8;letter-spacing:1px}
+.vol .track{flex:1;height:3px;border-radius:2px;background:rgba(255,255,255,.1);position:relative}
+.vol .track i{position:absolute;left:0;top:0;bottom:0;border-radius:2px;background:#FF5A3C}
+.vol .track b{position:absolute;top:50%;width:11px;height:11px;border-radius:50%;background:#F2F4F8;transform:translate(-50%,-50%);box-shadow:0 0 0 3px rgba(255,90,60,.25)}
+.vol .val{font-size:12px;color:#D5DCE6}
+/* chips */
+.chips{display:flex;gap:8px;margin-top:16px;overflow:hidden}
+.chip{flex:none;font-size:12px;padding:7px 13px;border-radius:99px;color:#AEB7C6;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.03)}
+.chip.on{background:#F2F4F8;color:#0B0E13;border-color:#F2F4F8;font-weight:700}
+/* section */
+.sec{display:flex;align-items:center;gap:8px;margin-top:16px}
+.sec h2{font-size:15px;font-weight:700;letter-spacing:.4px}
+.sec .loc{font-size:11px;color:#FF7A5C;background:rgba(255,90,60,.12);padding:3px 8px;border-radius:99px;font-weight:600}
+.sec .more{margin-left:auto;font-size:11.5px;color:#8D97A8}
+/* cards */
+.cards{display:flex;gap:10px;margin-top:10px;width:430px}
+.card{width:150px;height:150px;flex:none;border-radius:20px;padding:13px 13px 11px;background:linear-gradient(165deg,#171E2A,#10151E);border:1px solid rgba(255,255,255,.07);display:flex;flex-direction:column}
+.card.on{border-color:rgba(255,106,77,.55);background:linear-gradient(165deg,#241A19,#12151D 70%);box-shadow:0 14px 30px rgba(255,80,50,.14)}
+.card .row1{display:flex;align-items:center;justify-content:space-between}
+.card .f{font-size:19px;font-weight:600;letter-spacing:-.3px}
+.card .f small{font-size:9px;letter-spacing:1px;color:#8D97A8;margin-left:3px;font-weight:600}
+.card.on .f{color:#FF8A6E}
+.card h3{margin-top:8px;font-size:14.5px;font-weight:700;line-height:1.25}
+.card p{margin-top:3px;font-size:10.5px;color:#8D97A8}
+.card .mbars{margin-top:auto;display:flex;align-items:flex-end;gap:2px;height:22px}
+.card .mbars i{flex:1;border-radius:1.5px;background:rgba(255,255,255,.16);display:block}
+.card.on .mbars i{background:#FF5A3C}
+.card .foot{margin-top:7px;font-size:9.5px;color:#8D97A8;display:flex;align-items:center;gap:5px;letter-spacing:.5px}
+.card.on .foot{color:#FF8A6E;font-weight:600}
+.card .foot i{width:5px;height:5px;border-radius:50%;background:currentColor}
+/* mini list */
+.mini-list{margin-top:12px;border-top:1px solid rgba(255,255,255,.06)}
+.mini-row{display:flex;align-items:center;gap:12px;height:46px;border-bottom:1px solid rgba(255,255,255,.05)}
+.mini-row .idx{width:20px;font-size:11px;color:#5E6878;font-weight:600}
+.mini-row .nm{font-size:13.5px;font-weight:600;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mini-row .nm small{font-size:10.5px;color:#8D97A8;font-weight:400;margin-left:6px}
+.mini-row .fm{font-size:11px;color:#C9D1DD;border:1px solid rgba(255,255,255,.12);border-radius:5px;padding:1px 5px}
+.mini-row .h{color:#5E6878;font-size:14px}
+/* tabbar */
+.tabbar{position:absolute;left:0;right:0;bottom:0;height:72px;display:flex;align-items:center;justify-content:space-around;padding:0 14px 8px;background:linear-gradient(180deg,rgba(11,14,19,.0),rgba(11,14,19,.96) 38%);border-top:1px solid transparent}
+.tab{display:flex;flex-direction:column;align-items:center;gap:5px;font-size:10px;color:#6F7B8D;font-weight:600;letter-spacing:.5px}
+.tab svg{width:20px;height:20px;fill:none;stroke:#6F7B8D;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.tab.on{color:#FF7A5C}
+.tab.on svg{stroke:#FF5A3C}
+.tab.on .dot{width:4px;height:4px;border-radius:50%;background:#FF5A3C}
+</style></head>
+<body>
+  <div class="sb"><span class="num">15:46</span><span class="r">5G <span class="sig"><i style="height:3px"></i><i style="height:5px"></i><i style="height:7px"></i><i style="height:9px"></i></span> 86%</span></div>
+
+  <div class="top">
+    <div class="eyebrow"><i></i>ON AIR · 正在播放</div>
+    <div class="top-r">
+      <button class="iconbtn"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
+      <div class="avatar">春</div>
+    </div>
+  </div>
+
+  <section class="hero">
+    <div class="freqrow"><span class="band">FM</span><span class="freq num">105.2</span></div>
+    <div class="station"><h1>广东交通广播</h1><span class="hz">羊城交通台</span></div>
+    <p class="meta"><b>广州 · 广东</b> · 交通广播 · 已定位本地</p>
+    <div class="wave">
+      <i style="height:18%"></i><i style="height:34%"></i><i style="height:58%"></i><i style="height:78%"></i><i style="height:46%"></i><i style="height:92%"></i><i style="height:66%"></i><i style="height:40%"></i><i style="height:74%"></i><i style="height:100%"></i><i style="height:52%"></i><i style="height:30%"></i><i style="height:62%"></i><i style="height:86%"></i><i style="height:44%"></i><i style="height:70%"></i><i style="height:96%"></i><i style="height:56%"></i><i style="height:34%"></i><i style="height:76%"></i><i style="height:60%"></i><i style="height:88%"></i><i style="height:48%"></i><i style="height:24%"></i><i style="height:68%"></i><i style="height:92%"></i><i style="height:58%"></i><i style="height:80%"></i><i style="height:38%"></i><i style="height:64%"></i><i style="height:100%"></i><i style="height:54%"></i><i style="height:28%"></i><i style="height:72%"></i><i style="height:46%"></i><i style="height:84%"></i><i style="height:62%"></i><i style="height:36%"></i><i style="height:58%"></i><i style="height:22%"></i>
+    </div>
+    <div class="controls">
+      <button class="mini"><svg viewBox="0 0 24 24"><path d="M18 5v14L8 12zM6 5h2.4v14H6z"/></svg></button>
+      <button class="play"><span class="pause"><i></i><i></i></span></button>
+      <button class="mini"><svg viewBox="0 0 24 24"><path d="M6 5v14l10-7zM15.6 5H18v14h-2.4z"/></svg></button>
+      <div class="spacer"></div>
+      <button class="ghost on">♥</button>
+      <button class="ghost">···</button>
+    </div>
+    <div class="vol"><span>VOLUME</span><div class="track"><i style="width:80%"></i><b style="left:80%"></b></div><span class="val num">8</span></div>
+  </section>
+
+  <div class="chips">
+    <span class="chip on">本地</span><span class="chip">央广</span><span class="chip">广东</span><span class="chip">音乐</span><span class="chip">交通</span><span class="chip">新闻</span>
+  </div>
+
+  <div class="sec"><h2>本地电台</h2><span class="loc">◉ 已定位 · 广州</span><span class="more">全部 18 台 →</span></div>
+  <div class="cards">
+    <div class="card on">
+      <div class="row1"><span class="f num">105.2<small>FM</small></span><span class="foot" style="margin:0"><i></i>ON</span></div>
+      <h3>广东交通广播</h3><p>交通 · 广州</p>
+      <div class="mbars"><i style="height:36%"></i><i style="height:70%"></i><i style="height:52%"></i><i style="height:92%"></i><i style="height:44%"></i><i style="height:78%"></i><i style="height:58%"></i><i style="height:100%"></i><i style="height:40%"></i><i style="height:66%"></i></div>
+      <div class="foot"><i></i>正在播放 · 缓冲良好</div>
+    </div>
+    <div class="card">
+      <div class="row1"><span class="f num">106.1<small>FM</small></span></div>
+      <h3>广州交通电台</h3><p>交通 · 广州</p>
+      <div class="mbars"><i style="height:20%"></i><i style="height:44%"></i><i style="height:30%"></i><i style="height:58%"></i><i style="height:36%"></i><i style="height:70%"></i><i style="height:26%"></i><i style="height:50%"></i><i style="height:34%"></i><i style="height:62%"></i></div>
+      <div class="foot"><i></i>点击播放</div>
+    </div>
+    <div class="card">
+      <div class="row1"><span class="f num">99.3<small>FM</small></span></div>
+      <h3>广东音乐之声</h3><p>音乐 · 广州</p>
+      <div class="mbars"><i style="height:40%"></i><i style="height:64%"></i><i style="height:52%"></i><i style="height:80%"></i><i style="height:36%"></i><i style="height:60%"></i><i style="height:46%"></i><i style="height:72%"></i><i style="height:30%"></i><i style="height:54%"></i></div>
+      <div class="foot"><i></i>点击播放</div>
+    </div>
+  </div>
+
+  <div class="mini-list">
+    <div class="mini-row"><span class="idx num">05</span><span class="nm">珠江经济台<small>经济 · 广州</small></span><span class="fm num">FM 97.4</span><span class="h">♥</span></div>
+    <div class="mini-row"><span class="idx num">06</span><span class="nm">广东新闻广播<small>新闻 · 广东</small></span><span class="fm num">FM 91.4</span><span class="h">♡</span></div>
+  </div>
+
+  <nav class="tabbar">
+    <div class="tab on"><svg viewBox="0 0 24 24"><path d="M12 21s7-5.6 7-11a7 7 0 10-14 0c0 5.4 7 11 7 11z"/><circle cx="12" cy="10" r="2.4"/></svg>本地<span class="dot"></span></div>
+    <div class="tab"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.6"/><rect x="13" y="4" width="7" height="7" rx="1.6"/><rect x="4" y="13" width="7" height="7" rx="1.6"/><rect x="13" y="13" width="7" height="7" rx="1.6"/></svg>全部</div>
+    <div class="tab"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4.2 4.2 0 017-3.1A4.2 4.2 0 0119 10c0 5.6-7 10-7 10z"/></svg>收藏</div>
+    <div class="tab"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>自定义</div>
+    <div class="tab"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg>管理</div>
+  </nav>
+</body></html>

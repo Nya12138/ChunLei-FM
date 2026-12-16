@@ -1,35 +1,38 @@
-# Gradle files
+# Gradle / build
 .gradle/
-build/
 .kotlin/
-
-# Local configuration file (sdk path, etc)
+build/
+app/build/
 local.properties
-
-# Log/OS Files
-*.log
-
-# Android Studio generated files and folders
 captures/
-.externalNativeBuild/
 .cxx/
-*.aab
-*.apk
 output-metadata.json
 
-# IntelliJ
-*.iml
+# APK / AAB（本地构建产物，不入库）
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# IDE
 .idea/
+*.iml
 misc.xml
 deploymentTargetDropDown.xml
 render.experimental.xml
 
-# Keystore files
-*.jks
-*.keystore
-
-# Google Services (e.g. APIs or Firebase)
+# Logs / OS
+*.log
+*.hprof
+.DS_Store
 google-services.json
 
-# Android Profiling
-*.hprof
+# WorkBuddy 内部文件
+.workbuddy/
+*.miora
+
+# Python 临时文件
+__pycache__/
+tools/__pycache__/
+tools/_*.py
+tools/.probe_cache.json

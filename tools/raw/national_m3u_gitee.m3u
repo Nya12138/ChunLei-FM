@@ -1,0 +1,31 @@
+#EXTM3U
+
+#EXTINF:-1 tvg-id="CNR中国之声" group-title="中文电台", CNR中国之声
+https://ngcdn001.cnr.cn/live/zgzs/index.m3u8
+#EXTINF:-1 tvg-id="CNR经济之声" group-title="中文电台", CNR经济之声
+https://ngcdn002.cnr.cn/live/jjzs/index.m3u8
+#EXTINF:-1 tvg-id="CNR阅读之声" group-title="中文电台", CNR阅读之声
+https://ngcdn014.cnr.cn/live/ylgb/index.m3u8?key=511aced3ac2668742ad0b031dc8b3c9b&time=1754118863
+#EXTINF:-1 tvg-id="CRI环球资讯广播" group-title="中文电台", CRI环球资讯广播
+http://satellitepull.cnr.cn/live/wxhqzx01/playlist.m3u8
+#EXTINF:-1 tvg-id="CRI华语环球广播" group-title="中文电台", CRI华语环球广播
+http://sk.cri.cn/hyhq.m3u8
+#EXTINF:-1 tvg-id="CRI南海之声" group-title="中文电台", CRI南海之声
+http://sk.cri.cn/nhzs.m3u8
+#EXTINF:-1 tvg-id="楚天交通广播" group-title="中文电台", 楚天交通广播
+http://satellitepull.cnr.cn/live/wx32hubctjtgb/playlist.m3u8
+#EXTINF:-1 tvg-id="第一财经" group-title="中文电台", 第一财经
+http://a1live.livecdn.yicai.com/live/radio_tv.m3u8
+
+
+#EXTINF:-1 tvg-id="CGTN Radio" group-title="英文电台", CGTN Radio
+http://sk.cri.cn/am846.m3u8
+
+#EXTINF:-1 tvg-id="CCTV13" group-title="电视有声", CCTV13
+https://ytlivemp3.radio.cn/44/stream_11723.mp3?type=1&key=dce37b9fca1714b73cffd7bbccf8597e&time=688db862
+#EXTINF:-1 tvg-id="东方卫视" group-title="电视有声", 东方卫视
+http://satellitepull.cnr.cn/live/wx32dfws/playlist.m3u8
+#EXTINF:-1 tvg-id="江苏卫视" group-title="电视有声", 江苏卫视
+http://satellitepull.cnr.cn/live/wx32jsws/playlist.m3u8
+#EXTINF:-1 tvg-id="浙江卫视" group-title="电视有声", 浙江卫视
+http://satellitepull.cnr.cn/live/wxzjws/playlist.m3u8
