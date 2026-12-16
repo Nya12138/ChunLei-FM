@@ -14,6 +14,20 @@
 
 ---
 
+## 界面截图（真机实拍 · vivo V2419A · 墨夜调频主题）
+
+| 首页 · 本地电台与 Hero 播放器 | 全部电台 · 央广 / 省份 / 分类筛选 |
+| --- | --- |
+| <img src="screenshots/01-home.jpg" width="280" alt="首页：本地电台、FM 97.4 北京音乐广播、快捷芯片与横向大卡片行"> | <img src="screenshots/02-all.jpg" width="280" alt="全部电台：央广列表、搜索、省份与分类芯片"> |
+
+| 自定义电台 · 添加弹层 | 管理 · 体检 / 睡眠定时 / 备份恢复 |
+| --- | --- |
+| <img src="screenshots/03-custom.jpg" width="280" alt="自定义电台：添加自定义电台弹层（名称/流地址/备用地址/分类/地区/频率）"> | <img src="screenshots/04-manage.jpg" width="280" alt="管理页：电台体检测试、失效/隐藏/回收站、睡眠定时、备份与恢复"> |
+
+> 其余三套主题（柔光玻璃 / 潮纸签名 / 光环调频）的渲染预览见 `previews/`。
+
+---
+
 ## 一、四套主题（设置路径：底部「管理」→ 外观主题）
 
 | 主题 | 气质 | 关键设计 |
@@ -107,6 +121,7 @@ WangLuoDianTai/
 │  ├─ gen_notif_res.py             # 生成通知控制台的 drawable / layout / 矢量图标
 │  └─ raw/                         # 开源清单快照
 ├─ previews/                       # 四套 UI 的预览渲染图 + 源 HTML（本地预览用）
+├─ screenshots/                    # 真机截图（墨夜调频：首页 / 全部 / 自定义 / 管理）
 ├─ dist/                           # 本地构建的 APK 产物（*.apk 已忽略，不入库）
 ├─ README.md / 更新日志.md
 ```
