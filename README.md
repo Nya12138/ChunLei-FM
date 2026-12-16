@@ -60,11 +60,16 @@
 ### 2. 全球电台 · RoamDial + Radio Browser + GeoNames（全部接入）
 底部「全球」页：4 万+ 可播电台 · 200+ 国家/地区，支持关键词搜索、10 个分类芯片、国家/地区选择（中文 / English / ISO 码 / 首都均可搜）与「随手转地球 · 随机调台」。
 
-| 数据源 | 在本 App 中承担什么 |
-| --- | --- |
-| **RoamDial**（roamdial.com） | 全球目录的主力检索（搜索 / 分类 / 国家 / 随机）；其目录基于 **Radio Browser** 快照，并自行做 HTTPS 过滤与线路探测（`health.probeLatencyMs`）、提供 **ICY 实时曲目**。页面中英日三语署名与前端源码均写明「电台目录来自 Radio Browser · 地理数据来自 GeoNames」 |
-| **Radio Browser**（radio-browser.info） | 社区电台库直连检索（`/json/stations/search`），多镜像自动切换（`fi1` 可达优先，`all/de1/de2` 失败自动换下一个）；结果与 RoamDial 按「台名+国家」去重合并 |
-| **GeoNames** | `countryInfo.txt` + `cities15000.zip` → 离线 `world_geo.json`（252 个国家/地区、3,362 个城市，166 KB，随 APK 分发）；把关经纬度换算成国家/城市，供「我在哪里 / 听所在国」使用 |
+**数据源优先级：主源 RoamDial，Radio Browser 仅作备用（不混排）**
+
+| 顺序 | 数据源 | 什么时候用 | 在 App 中的作用 |
+| --- | --- | --- | --- |
+| ① 主源 | **RoamDial**（roamdial.com） | 默认、始终优先 | 搜索 / 分类 / 国家 / 随机调台 / 线路解析 / **ICY 实时曲目**。其目录基于 **Radio Browser** 快照，并自行做 HTTPS 过滤与线路探测（`health.probeLatencyMs`）；页面中英日三语署名与前端源码均写明「电台目录来自 Radio Browser · 地理数据来自 GeoNames」 |
+| ② 备用源 | **Radio Browser**（radio-browser.info） | 仅当主源**无结果**或**连不上**（超时 / DNS / 5xx）时自动切换 | 社区电台库直连检索（`/json/stations/search`），多镜像自动切换（`fi1` 可达优先，其余失败自动换下一个）；也支持随机与手动补全 |
+| ③ 地名 | **GeoNames** | 与检索无关，离线常驻 | `countryInfo.txt` + `cities15000.zip` → 离线 `world_geo.json`（252 个国家/地区、3,362 个城市，随 APK 分发）；把经纬度换算成国家/城市，供「我在哪里 / 听所在国」使用 |
+
+- **绝不自动混排**：主源有结果就只显示主源结果；界面顶部用一条提示条标明当前是「主源 RoamDial · N 台」还是「已切备用源 Radio Browser」，切了备用源时用警示色。
+- **需要更多结果时手动补全**：RoamDial 的关键词是**前缀匹配**（搜 `BBC` 只命中 `WBBC Chicago`，搜 `Radio 4` 才连中一批），所以主源结果偏少时提示条会出现「备用源补全」按钮 —— 点了才把备用源独有的台追加到末尾（主源结果永远排在前面、同「台名+国家」去重）。搜索 `BBC` 实测：主源 1 台 → 补全后 29 台（含 BBC World Service / Radio 4 / 6 Music 等）。
 
 - **播放不转码、不代理**：播放前解析该台真实直连公开流（RoamDial `/api/stations/{id}` 的 `streams[]` 或 Radio Browser `url_resolved`），按 探测可用 → HTTPS → 非 HLS → 码率 → 编码 排序取最优、其余存为备用线路，交给现有 ExoPlayer（后台播放 / 四套主题 Hero / 通知控制台 / 真实频谱全部沿用）。
 - **加入频道簿**：结果行「＋收藏」将全球台解析并写入「自定义」同时加入收藏，之后可改频率、体检、重新配置、导出备份；同流地址已存在时只补收藏不重复添加。

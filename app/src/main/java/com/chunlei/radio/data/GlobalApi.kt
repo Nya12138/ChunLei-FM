@@ -1,7 +1,6 @@
 package com.chunlei.radio.data
 
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -196,7 +195,23 @@ object RadioBrowserApi {
         if (q.isNotBlank()) p.add("name=" + Net.enc(q.trim()))
         if (country.isNotBlank()) p.add("countrycode=" + Net.enc(country.trim().uppercase(Locale.US)))
         if (genre.isNotBlank()) p.add("tag=" + Net.enc(genre.trim().lowercase(Locale.US)))
-        val text = getWithMirrors("/json/stations/search?" + p.joinToString("&"))
+        parseStations(getWithMirrors("/json/stations/search?" + p.joinToString("&")))
+    }
+
+    /** 随机一个台（备用源的「随手转」） */
+    suspend fun random(country: String, genre: String, limit: Int = 20): GlobalStation? = withContext(Dispatchers.IO) {
+        val p = ArrayList<String>()
+        p.add("limit=${limit.coerceIn(1, 50)}")
+        p.add("hidebroken=true")
+        p.add("order=random")
+        if (country.isNotBlank()) p.add("countrycode=" + Net.enc(country.trim().uppercase(Locale.US)))
+        if (genre.isNotBlank()) p.add("tag=" + Net.enc(genre.trim().lowercase(Locale.US)))
+        parseStations(getWithMirrors("/json/stations/search?" + p.joinToString("&")))
+            .filter { it.urlResolved.isNotBlank() }
+            .randomOrNull()
+    }
+
+    private fun parseStations(text: String): List<GlobalStation> {
         val arr = JSONArray(text)
         val out = ArrayList<GlobalStation>(arr.length())
         for (i in 0 until arr.length()) {
@@ -231,39 +246,105 @@ object RadioBrowserApi {
                 )
             )
         }
-        out
+        return out
     }
 }
 
 // ============================================================================
-// 统一门面：并行检索 + 去重 + 转成可播放 Station
+// 统一门面：RoamDial 为主源，只有它「没有结果」或「连不上」时才切 Radio Browser 备用
 // ============================================================================
 
 object GlobalApi {
 
+    /**
+     * 检索优先级（严格主备，不混排）：
+     *   1) 只问 RoamDial（主源：Radio Browser 快照 + 真实探测 / ICY）。
+     *   2) 主源抛异常（超时 / DNS / 5xx）→ 切 Radio Browser 多镜像。
+     *   3) 主源返回 0 条（这个词它确实没有）→ 再问一次 Radio Browser 补全。
+     * 绝不再把两源结果混在同一份列表里（那样就不是「主源」了）。
+     */
     suspend fun search(
         query: String, country: String, genre: String, city: String, language: String = "",
     ): GlobalSearchResult = coroutineScope {
-        val rdD = async { runCatching { RoamDialApi.search(query, country, genre, city, language, 25) } }
-        val rbD = async { runCatching { RadioBrowserApi.search(query, country, genre, 30) } }
-        val rdR = rdD.await()
-        val rbR = rbD.await()
-        val rdRaw = rdR.getOrNull().orEmpty()
-        val rbAll = rbR.getOrNull().orEmpty()
-        if (rdR.isFailure && rbR.isFailure) {
-            throw IOException(describeError(rdR.exceptionOrNull() ?: rbR.exceptionOrNull() ?: IOException("网络不可用")))
+        val rd = runCatching { RoamDialApi.search(query, country, genre, city, language, 25) }
+        val rdList = rd.getOrNull()?.let { dedupeInOrder(it) }.orEmpty()
+        if (rd.isSuccess && rdList.isNotEmpty()) {
+            // 主源有结果就只用主源。它的关键词是前缀匹配（搜 "BBC" 只有 WBBC），
+            // 结果偏少时提示可手动用备用源补全，但不自动混排。
+            val hint = if (rdList.size < PREFIX_HINT_THRESHOLD && query.isNotBlank()) {
+                "主源 RoamDial · ${rdList.size} 台（该站名是前缀匹配，结果少时可点「备用源补全」）"
+            } else {
+                "主源 RoamDial · ${rdList.size} 台"
+            }
+            return@coroutineScope GlobalSearchResult(rdList, hint)
         }
-        // 两源之间、以及源内同名同国的重复项都要去掉：列表 key 必须唯一，否则 Compose 会崩
-        val seen = HashSet<String>()
-        val rd = ArrayList<GlobalStation>(rdRaw.size)
-        rdRaw.forEach { if (seen.add(dedupeKey(it))) rd.add(it) }
-        val rb = rbAll.filter { it.urlResolved.isNotBlank() && seen.add(dedupeKey(it)) }
-        val note = when {
-            rdR.isSuccess && rbR.isSuccess -> "RoamDial ${rd.size} 台 · Radio Browser 补充 ${rb.size} 台"
-            rdR.isSuccess -> "RoamDial ${rd.size} 台 · Radio Browser 当前网络不可达，已仅用 RoamDial"
-            else -> "RoamDial 暂时不可用，已切换 Radio Browser ${rb.size} 台"
+
+        // 走到这里：主源失败，或主源 0 结果 → 备用源
+        val reason = if (rd.isFailure) {
+            "主源 RoamDial ${briefReason(rd.exceptionOrNull())}，已切备用源 Radio Browser"
+        } else {
+            "主源 RoamDial 没有匹配结果，已用备用源 Radio Browser 补全"
         }
-        GlobalSearchResult(rd + rb, note)
+        val rb = runCatching { RadioBrowserApi.search(query, country, genre, 30) }
+        val rbList = rb.getOrNull()?.filter { it.urlResolved.isNotBlank() }?.let { dedupeInOrder(it) }.orEmpty()
+        if (rb.isFailure && rd.isFailure) {
+            // 两源都不可用：把主源错误抛给界面（它更接近用户真正关心的「连不上了」）
+            throw IOException(describeError(rd.exceptionOrNull() ?: rb.exceptionOrNull() ?: IOException("网络不可用")))
+        }
+        if (rb.isFailure && rbList.isEmpty()) {
+            return@coroutineScope GlobalSearchResult(
+                emptyList(),
+                "$reason · 备用源同样${briefReason(rb.exceptionOrNull())}",
+            )
+        }
+        GlobalSearchResult(rbList, "$reason · ${rbList.size} 台")
+    }
+
+    /**
+     * 手动用备用源补全：仅在主源结果偏少时由用户点按钮触发。
+     * 只在末尾追加主源没有的台（同「台名+国家」去重），主源结果始终排在前面。
+     */
+    suspend fun supplementWithFallback(
+        query: String, country: String, genre: String, existing: List<GlobalStation>,
+    ): GlobalSearchResult = withContext(Dispatchers.IO) {
+        val seen = existing.map { dedupeKey(it) }.toHashSet()
+        val rb = runCatching { RadioBrowserApi.search(query, country, genre, 30) }
+        val rbList = rb.getOrNull().orEmpty()
+            .filter { it.urlResolved.isNotBlank() }
+            .filter { seen.add(dedupeKey(it)) }
+        if (rb.isFailure) {
+            return@withContext GlobalSearchResult(
+                existing,
+                "主源 RoamDial · ${existing.size} 台（备用源${briefReason(rb.exceptionOrNull())}，未补全）",
+            )
+        }
+        val merged = existing + rbList
+        GlobalSearchResult(
+            merged,
+            "主源 RoamDial ${existing.size} 台 ＋ 备用源 Radio Browser 补全 ${rbList.size} 台",
+        )
+    }
+
+    /** 关键词搜索命中数低于此值时提示可手动补全 */
+    private const val PREFIX_HINT_THRESHOLD = 8
+
+    /** 源内按「台名 + 国家」去重并保持原顺序（列表 key 必须唯一，否则 Compose 会崩） */
+    private fun dedupeInOrder(list: List<GlobalStation>): List<GlobalStation> {
+        val seen = HashSet<String>(list.size)
+        val out = ArrayList<GlobalStation>(list.size)
+        list.forEach { if (seen.add(dedupeKey(it))) out.add(it) }
+        return out
+    }
+
+    private fun briefReason(t: Throwable?): String {
+        if (t == null) return "不可用"
+        val m = (t.message ?: "").lowercase(Locale.US)
+        return when {
+            t is SocketTimeoutException || m.contains("timed out") || m.contains("timeout") -> "连接超时"
+            t is UnknownHostException -> "域名解析失败"
+            m.startsWith("http 5") -> "服务端错误"
+            else -> "暂时不可用"
+        }
     }
 
     private fun dedupeKey(gs: GlobalStation): String =

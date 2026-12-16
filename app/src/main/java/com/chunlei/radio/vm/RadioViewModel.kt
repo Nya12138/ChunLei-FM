@@ -24,6 +24,7 @@ import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
 import com.chunlei.radio.data.Province
 import com.chunlei.radio.data.RadioDb
+import com.chunlei.radio.data.RadioBrowserApi
 import com.chunlei.radio.data.RadioStore
 import com.chunlei.radio.data.RoamDialApi
 import com.chunlei.radio.data.ScanSummary
@@ -1157,24 +1158,67 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 随手转地球：RoamDial 随机调台（带 ICY 当前曲目）；RoamDial 失败时从当前结果里随机挑一个 */
+    /**
+     * 手动用备用源补全当前列表：只在末尾追加主源没有的台（主源始终排前面）。
+     * 主源结果偏少（前缀匹配）或想扩大范围时由用户点「备用源补全」触发。
+     */
+    fun globalSupplement() {
+        val cur = _ui.value.global
+        if (cur.loading || cur.stations.isEmpty()) return
+        val seq = ++globalSeq
+        _ui.update { it.copy(global = it.global.copy(loading = true, error = "")) }
+        viewModelScope.launch {
+            val res = runCatching { GlobalApi.supplementWithFallback(cur.query, cur.country, cur.genre, cur.stations) }
+            res.onSuccess { r ->
+                if (seq != globalSeq) return@onSuccess
+                _ui.update { st ->
+                    st.copy(
+                        global = st.global.copy(
+                            loading = false,
+                            stations = r.stations,
+                            sourceNote = r.note,
+                            error = "",
+                        )
+                    )
+                }
+                val added = r.stations.size - cur.stations.size
+                messages.tryEmit(if (added > 0) "已用备用源补全 $added 台" else "备用源没有更多可补充的电台")
+            }.onFailure { e ->
+                if (seq != globalSeq) return@onFailure
+                _ui.update { it.copy(global = it.global.copy(loading = false)) }
+                messages.tryEmit("补全失败：" + GlobalApi.describeError(e))
+            }
+        }
+    }
+
+    /**
+     * 随手转地球：主源 RoamDial 随机调台（带 ICY 曲目）；
+     * 主源连不上 → 备用源 Radio Browser 随机；两源都不行 → 从当前列表里随机挑一个。
+     */
     fun globalRandom() {
         viewModelScope.launch {
             val f = _ui.value.global
-            val r = runCatching { RoamDialApi.random(f.country, f.genre) }
-            val gs = r.getOrNull()
+            val rd = runCatching { RoamDialApi.random(f.country, f.genre) }
+            val gs = rd.getOrNull()
             if (gs != null) {
                 messages.tryEmit("转到了：${gs.name} · ${GlobalFmt.countryDisplay(gs)}")
                 playGlobal(gs, emptyList())
                 return@launch
             }
+            val rb = runCatching { RadioBrowserApi.random(f.country, f.genre) }
+            val alt = rb.getOrNull()
+            if (alt != null) {
+                messages.tryEmit("主源不可用，已用备用源转到了：${alt.name} · ${GlobalFmt.countryDisplay(alt)}")
+                playGlobal(alt, emptyList())
+                return@launch
+            }
             val pool = _ui.value.global.stations
             if (pool.isNotEmpty()) {
                 val pick = pool.random()
-                messages.tryEmit("转到了：${pick.name} · ${GlobalFmt.countryDisplay(pick)}")
+                messages.tryEmit("转到了（当前列表）：${pick.name} · ${GlobalFmt.countryDisplay(pick)}")
                 playGlobal(pick, pool)
             } else {
-                messages.tryEmit("随机调台失败：" + GlobalApi.describeError(r.exceptionOrNull() ?: RuntimeException("网络不可用")))
+                messages.tryEmit("随机调台失败：主源 " + GlobalApi.describeError(rd.exceptionOrNull() ?: RuntimeException("网络不可用")))
             }
         }
     }

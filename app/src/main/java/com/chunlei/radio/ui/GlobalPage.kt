@@ -121,7 +121,16 @@ fun GlobalPage(
             if (g.sourceNote.isNotBlank() && !g.loading) {
                 item(key = "note") {
                     Box(Modifier.padding(horizontal = 16.dp)) {
-                        Text(g.sourceNote, color = theme.muted, fontSize = 10.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        // 主源 / 已切备用源要一眼看得出：备用源用警示色
+                        val fallback = !g.sourceNote.startsWith("主源")
+                        NoticeBar(
+                            theme,
+                            g.sourceNote,
+                            warn = fallback,
+                            // 主源有结果时，可选地手动引入备用源补全（不自动混排）
+                            actionText = if (!fallback && g.query.isNotBlank()) "备用源补全" else null,
+                            onAction = if (!fallback && g.query.isNotBlank()) ({ vm.globalSupplement() }) else null,
+                        )
                     }
                 }
             }
@@ -130,7 +139,7 @@ fun GlobalPage(
                 item(key = "state") {
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                         if (g.loading) {
-                            EmptyHintCard(theme, "正在搜索全球电台…", "同时查询 RoamDial 与 Radio Browser，首次请求可能需要几秒。")
+                            EmptyHintCard(theme, "正在搜索全球电台…", "正在查询主源 RoamDial，首次请求可能需要几秒。")
                         } else {
                             EmptyHintCard(
                                 theme, "暂时没有结果",
@@ -166,7 +175,8 @@ fun GlobalPage(
             item(key = "foot") {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Text(
-                        "数据源：RoamDial 全球目录（基于 Radio Browser 快照并自行探测 / ICY 曲目）· Radio Browser 社区库 · GeoNames 地名与坐标。" +
+                        "数据源优先级：主源 RoamDial 全球目录（roamdial.com，目录基于 Radio Browser 快照并自行探测 / 提供 ICY 曲目，关键词为前缀匹配）；" +
+                            "仅当主源无结果或连不上时，才自动切到备用源 Radio Browser 社区库（radio-browser.info 多镜像）；还可手动点「备用源补全」追加。地名与坐标来自 GeoNames。" +
                             "播放时直连各电台公开流，节目与流版权归各广播机构；遇到失效请在「管理 → 电台体检」处理。",
                         color = theme.muted, fontSize = 10.sp, lineHeight = 15.sp,
                     )
