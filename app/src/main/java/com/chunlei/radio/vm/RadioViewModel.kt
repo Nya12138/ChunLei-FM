@@ -31,6 +31,7 @@ import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.Station
+import com.chunlei.radio.data.StreamSync
 import com.chunlei.radio.data.WorldGeo
 import com.chunlei.radio.data.WorldLoc
 import com.chunlei.radio.geo.GeoLocator
@@ -70,6 +71,17 @@ data class ScanState(
     val current: String = "",
 )
 
+/** 线路同步进度（手动触发，结果写入本地） */
+data class SyncState(
+    val running: Boolean = false,
+    val done: Int = 0,
+    val total: Int = 0,
+    val updated: Int = 0,
+    val current: String = "",
+    val lastAt: Long = 0L,
+    val lastUpdated: Int = 0,
+)
+
 data class UiState(
     val ready: Boolean = false,
     val all: List<Station> = emptyList(),
@@ -91,6 +103,7 @@ data class UiState(
     val playbackNote: String = "",
     val volume: Float = 0.8f,
     val scan: ScanState = ScanState(),
+    val sync: SyncState = SyncState(),
     val lastScan: ScanSummary? = null,
     val sleepRemainSec: Int? = null,
     val theme: String = "ink",
@@ -133,6 +146,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var scanJob: Job? = null
     private var scanToken = 0
     private var sleepJob: Job? = null
+    private var syncCancel = false
 
     // ------------------------------------------------------------ 全球电台（RoamDial / Radio Browser / GeoNames）
     private var worldLoc: WorldLoc? = null
@@ -163,7 +177,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 name = ov.name?.takeIf { it.isNotBlank() } ?: s.name,
                 cat = ov.cat?.takeIf { it.isNotBlank() } ?: s.cat,
                 freq = ov.freq ?: s.freq,
-                edited = true,
+                // 同步写入的覆盖不算「用户改源」：仍可被下次同步更新；用户手工改的才置 edited
+                edited = !ov.synced,
+                syncAt = ov.syncAt ?: 0L,
+                syncFrom = ov.syncFrom.orEmpty(),
             )
         }
         val custom = store.custom.map { it.copy(builtin = false, custom = true, edited = false) }
@@ -330,6 +347,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 选台并播放 */
+    /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
         // 最近播放记录
         store.recent.remove(st.id)
@@ -1306,6 +1324,62 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ============================================================ 线路同步（手动 → 存本地）
+
+    /**
+     * 手动同步线路：按台名去主源 RoamDial 取最新流地址，**写入本地保存**。
+     * 之后播放直接用本地地址；想更新时再点一次即可。
+     * @param scope "all" 全部可见台；"current" 只同步当前播放的台
+     */
+    fun syncStreams(scope: String = "all") {
+        if (_ui.value.sync.running) return
+        val targets = when (scope) {
+            "current" -> listOfNotNull(_ui.value.current)
+            else -> _ui.value.visible.filter { !it.id.startsWith("g-") }
+        }
+        if (targets.isEmpty()) {
+            messages.tryEmit("没有可同步的电台")
+            return
+        }
+        _ui.update { it.copy(sync = it.sync.copy(running = true, done = 0, total = targets.size, updated = 0, current = "")) }
+        syncCancel = false
+        viewModelScope.launch {
+            val r = StreamSync.syncAll(
+                store, targets,
+                onProgress = { done, total, current, updated ->
+                    _ui.update { it.copy(sync = it.sync.copy(done = done, total = total, current = current, updated = updated)) }
+                },
+                cancelled = { syncCancel },
+            )
+            refresh()
+            _ui.update {
+                it.copy(
+                    sync = it.sync.copy(
+                        running = false, current = "",
+                        lastAt = System.currentTimeMillis(), lastUpdated = r.synced,
+                    )
+                )
+            }
+            messages.tryEmit(r.message.ifBlank { "已同步 ${r.synced} 台线路" })
+        }
+    }
+
+    /** 停止线路同步 */
+    fun cancelSync() {
+        syncCancel = true
+        messages.tryEmit("正在停止同步…已同步的部分已保存")
+    }
+
+    /** 同步单个电台（电台菜单里的「同步此台线路」） */
+    fun syncOneStation(st: Station) {
+        viewModelScope.launch {
+            messages.tryEmit("正在同步「${st.name}」线路…")
+            val msg = StreamSync.syncOne(store, st)
+            refresh()
+            messages.tryEmit(msg)
+        }
+    }
+
     // ============================================================ 备份 / 恢复
 
     fun exportJson(): String = store.toJson().toString(1)
@@ -1323,7 +1397,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         globalQueue = emptyList()
         globalCurrent = null
         worldLoc = null
-        _ui.update { it.copy(global = GlobalState()) }
+        _ui.update { it.copy(global = GlobalState(), sync = SyncState()) }
         refresh()
         messages.tryEmit("已恢复到初始内置电台库")
     }

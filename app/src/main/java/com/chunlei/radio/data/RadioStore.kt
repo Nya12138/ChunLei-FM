@@ -76,6 +76,7 @@ class RadioStore(context: Context) {
                             cat = s.optString("cat", "other"), url = s.getString("url"),
                             alts = alts, src = "custom", freq = s.optString("freq", ""),
                             builtin = false, custom = true, edited = false, verified = false,
+                            syncAt = s.optLong("syncAt", 0L), syncFrom = s.optString("syncFrom", ""),
                         )
                     )
                 }
@@ -96,6 +97,9 @@ class RadioStore(context: Context) {
                         name = if (v.has("name") && !v.isNull("name")) v.getString("name") else null,
                         cat = if (v.has("cat") && !v.isNull("cat")) v.getString("cat") else null,
                         freq = if (v.has("freq") && !v.isNull("freq")) v.getString("freq") else null,
+                        synced = v.optBoolean("synced", false),
+                        syncAt = if (v.has("syncAt")) v.optLong("syncAt", 0L) else null,
+                        syncFrom = if (v.has("syncFrom") && !v.isNull("syncFrom")) v.getString("syncFrom") else null,
                     )
                 }
             }
@@ -158,6 +162,7 @@ class RadioStore(context: Context) {
                     put("id", s.id); put("name", s.name); put("prov", s.prov); put("city", s.city)
                     put("cat", s.cat); put("url", s.url); put("freq", s.freq)
                     put("alts", JSONArray(s.alts))
+                    put("syncAt", s.syncAt); put("syncFrom", s.syncFrom)
                 })
             }
         })
@@ -169,6 +174,9 @@ class RadioStore(context: Context) {
                     if (v.name != null) put("name", v.name) else put("name", JSONObject.NULL)
                     if (v.cat != null) put("cat", v.cat) else put("cat", JSONObject.NULL)
                     if (v.freq != null) put("freq", v.freq) else put("freq", JSONObject.NULL)
+                    put("synced", v.synced)
+                    if (v.syncAt != null) put("syncAt", v.syncAt) else put("syncAt", JSONObject.NULL)
+                    if (v.syncFrom != null) put("syncFrom", v.syncFrom) else put("syncFrom", JSONObject.NULL)
                 })
             }
         })

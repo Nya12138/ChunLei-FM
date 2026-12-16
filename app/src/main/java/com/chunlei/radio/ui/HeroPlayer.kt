@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chunlei.radio.data.StationFmt
+import com.chunlei.radio.data.StreamSync
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.theme.ThemeId
 import com.chunlei.radio.vm.Playback
@@ -57,7 +58,10 @@ fun HeroPlayer(
     val playing = state.playback == Playback.PLAYING
     val loading = state.playback == Playback.LOADING
     val status = when (state.playback) {
-        Playback.PLAYING -> "正在播放"
+        Playback.PLAYING -> {
+            // 播出后标一句线路归属：本地同步过 / 内置原始
+            if ((st?.syncAt ?: 0L) > 0) "正在播放 · 线路已同步" else "正在播放"
+        }
         Playback.LOADING -> state.playbackNote.ifEmpty { "缓冲中…" }
         Playback.PAUSED -> "已暂停"
         Playback.ERROR -> state.playbackNote.ifEmpty { "播放失败" }

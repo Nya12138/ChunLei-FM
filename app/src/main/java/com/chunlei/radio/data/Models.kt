@@ -17,6 +17,10 @@ data class Station(
     val edited: Boolean = false,
     /** 采集源标记为真机实测可播 */
     val verified: Boolean = false,
+    /** 线路同步时间（毫秒，0 = 从未同步）；同步结果存本地，播放时直接用 */
+    val syncAt: Long = 0L,
+    /** 同步来源（RoamDial 返回的台名） */
+    val syncFrom: String = "",
 ) {
     /** 全部候选线路：主线路在前，最多 4 条 */
     val candidates: List<String>
@@ -56,6 +60,12 @@ data class Override(
     val cat: String? = null,
     /** 频率：null=继承内置默认；""=用户显式清除频点；"FM100.4" / "AM846"=用户自设频点 */
     val freq: String? = null,
+    /** 这条覆盖是否由「同步线路」写入（与用户手工重新配置区分，便于覆盖/跳过判断） */
+    val synced: Boolean = false,
+    /** 同步时间（毫秒） */
+    val syncAt: Long? = null,
+    /** 同步来源台名（RoamDial 返回的名称） */
+    val syncFrom: String? = null,
 )
 
 /** 上次界面位置（关闭重开恢复）：所在标签、首页快捷芯片、本地页纵向与卡片行横向滚动位置 */

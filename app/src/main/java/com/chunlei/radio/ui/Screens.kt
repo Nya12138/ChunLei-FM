@@ -622,6 +622,36 @@ fun ManagePage(
                 }
             }
         }
+        // 线路同步（手动 → 存本地）
+        item(key = "sync") {
+            val sy = state.sync
+            ManageCard(theme, "同步线路", subtitle = "主源 RoamDial") {
+                Text(
+                    "按台名去 RoamDial 取各台最新的流地址，写入本地保存；之后播放直接用本地地址，想更新时再点一次即可。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                if (sy.running) {
+                    Text(
+                        "正在同步 ${sy.done}/${sy.total} · 已更新 ${sy.updated} 台" +
+                            if (sy.current.isNotBlank()) "\n当前：${sy.current}" else "",
+                        color = theme.ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    ThemedButton(theme, "停止同步", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 44.dp, onClick = { vm.cancelSync() })
+                } else {
+                    ThemedButton(
+                        theme, "同步全部电台线路（${state.visible.size} 台）", Modifier.fillMaxWidth(),
+                        BtnTone.PRIMARY, icon = GlyphKind.REFRESH, height = 46.dp, onClick = { vm.syncStreams("all") },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (sy.lastAt > 0) "上次同步：${fmtTime(sy.lastAt)} · 更新 ${sy.lastUpdated} 台" else "尚未同步过，当前使用内置采集时的线路",
+                        color = theme.muted, fontSize = 11.sp,
+                    )
+                }
+            }
+        }
         // 失效电台
         item(key = "dead") {
             ManageCard(theme, "失效电台", subtitle = "${deadList.size} 台") {
