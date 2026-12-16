@@ -235,7 +235,7 @@ fun HomeHeader(
                     }
                     Column {
                         Text("春雷收音机", color = theme.ink, fontSize = 16.sp, fontWeight = FontWeight.Black)
-                        Text("${state.all.size} 台在库 · 开源电台库", color = theme.muted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
+                        Text("${state.all.size} 台国内 · 全球见「全球」页", color = theme.muted, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.4.sp)
                     }
                 }
                 LocPill(theme, locText, onLocate)
@@ -271,7 +271,7 @@ private fun SignalMarquee(theme: AppTheme, state: UiState, vm: RadioViewModel, g
     val txt = if (st != null) {
         "● ON AIR　${st.name} ${StationFmt.freqText(st)} ${StationFmt.bandOf(st)}　正在播放　·　本地 ${groups.city.size + groups.province.size} 台　·　已定位 ${groups.provName}"
     } else {
-        "● 网络收音机　${state.all.size} 台在库　·　本地 ${groups.city.size + groups.province.size} 台　·　点下面任意电台开始收听"
+        "● 网络收音机　国内 ${state.all.size} 台　·　本地 ${groups.city.size + groups.province.size} 台　·　全球 4 万+ 见「全球」页　·　点下面任意电台开始收听"
     }
     Box(modifier.fillMaxWidth().padding(top = 8.dp).height(28.dp).clip(RoundedCornerShape(4.dp)).background(theme.accent), contentAlignment = Alignment.CenterStart) {
         Text(txt, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Black, letterSpacing = 1.2.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 12.dp))
@@ -323,7 +323,7 @@ fun HomePage(
         if (!theme.isInk) {
             item(key = "search") {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    SearchPill(theme, "搜索电台、频率或城市", "${state.all.size} 台", onClick = onOpenSearch)
+                    SearchPill(theme, "搜索国内电台、频率或城市", "${state.all.size} 台", onClick = onOpenSearch)
                 }
             }
         }
@@ -706,7 +706,7 @@ fun ManagePage(
         // 说明
         item(key = "about") {
             Text(
-                "内置 ${state.all.count { it.builtin }} 个电台（央广 / 31 个省级行政区 / 多个城市），来自开源社区整理的公开直播源；流地址可能失效，用体检排查并重新配置。切换主题会同步更换桌面图标与通知控制台样式。",
+                "国内内置 ${state.all.count { it.builtin }} 个电台（央广 / 31 个省级行政区 / 多个城市），来自开源社区整理的公开直播源；流地址可能失效，用体检排查并重新配置。全球 4 万+ 电台在底部「全球」页（主源 RoamDial，备用 Radio Browser）。切换主题会同步更换桌面图标与通知控制台样式。",
                 color = theme.muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
             )
         }
