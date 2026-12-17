@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chunlei.radio.data.Cats
+import com.chunlei.radio.data.HomeChips
+import com.chunlei.radio.data.StreamStore
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.theme.AppTheme
@@ -87,6 +89,10 @@ fun tagsOf(st: Station, state: UiState): List<Pair<String, Color>> {
     return out
 }
 
+/** 组件里拿 Application（读本地链接计数用） */
+@Composable
+private fun appContext(): android.content.Context = LocalContext.current.applicationContext
+
 fun stationMeta(st: Station, vm: RadioViewModel, dead: Boolean = false): String {
     val sb = StringBuilder(StationFmt.regionLine(st, vm.provName(st.prov)))
     if (dead) sb.append(" · 已失效")
@@ -102,13 +108,14 @@ fun StationListItem(
     index: Int,
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
+    onPlay: ((Station) -> Unit)? = null,
 ) {
     val outer = if (theme.isInk) modifier.padding(horizontal = 6.dp) else modifier.padding(horizontal = 16.dp, vertical = 3.dp)
     StationRowThemed(
         theme = theme, st = st, index = index,
         playing = isCurrentRow(state, st), fav = st.id in state.favs,
         meta = stationMeta(st, vm, st.id in state.dead),
-        onClick = { vm.play(st) },
+        onClick = { if (onPlay != null) onPlay(st) else vm.play(st) },
         onFav = { vm.toggleFav(st.id) },
         onMore = { onMore(st) },
         modifier = outer,
@@ -123,16 +130,17 @@ private fun LazyListScope.stationItems(
     vm: RadioViewModel,
     list: List<Station>,
     onMore: (Station) -> Unit,
+    onPlay: ((Station) -> Unit)? = null,
 ) {
     if (theme.isGlass || theme.isHalo) {
         val chunks = list.chunked(12)
         itemsIndexed(chunks) { ci, chunk ->
             ListCard(theme, Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
-                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, onMore) }
+                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, onMore, onPlay = onPlay) }
             }
         }
     } else {
-        itemsIndexed(list) { i, st -> StationListItem(theme, state, vm, st, i, onMore) }
+        itemsIndexed(list) { i, st -> StationListItem(theme, state, vm, st, i, onMore, onPlay = onPlay) }
     }
 }
 
@@ -296,17 +304,28 @@ fun HomePage(
     onOpenSearch: () -> Unit,
     onMore: (Station) -> Unit,
     onEditFreq: (Station) -> Unit,
+    onOpenFav: () -> Unit = {},
+    onOpenRecent: () -> Unit = {},
+    onCustomizeChips: () -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     cardsState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
-    // 「本地」只看本市 + 本省电台（市台 + 省台），不包含央广；央广在「全部」页查看
+    // 首页主列表：本市 + 本省（不含央广）。央广、收藏、历史由芯片切换
     val full = remember(groups.city, groups.province) { groups.city + groups.province }
-    val filtered = remember(full, chip) {
+    val favList = remember(state.favs, state.all) {
+        state.favs.mapNotNull { id -> state.all.firstOrNull { it.id == id } }
+    }
+    val recentList = remember(state.recent, state.all) {
+        state.recent.mapNotNull { id -> state.all.firstOrNull { it.id == id } }
+    }
+    val filtered = remember(full, chip, favList, recentList, state.all) {
         when {
             chip == "city" -> groups.city
             chip == "prov" -> groups.province
             chip == "cn" -> groups.national
+            chip == "fav" -> favList
+            chip == "recent" -> recentList
             chip.startsWith("cat:") -> full.filter { it.cat == chip.removePrefix("cat:") }
             else -> full
         }
@@ -329,22 +348,34 @@ fun HomePage(
         }
         item(key = "chips") {
             ChipScroller {
-                ThemedChip(theme, "本地", chip == "all", { onChip("all") })
-                if (groups.hasGeo) {
-                    ThemedChip(theme, groups.cityName.ifBlank { "本市" }, chip == "city", { onChip("city") })
-                    ThemedChip(theme, "本省", chip == "prov", { onChip("prov") })
+                ThemedChip(theme, "全部本地", chip == "all", { onChip("all") })
+                // 用户自定义要显示哪些集合芯片（首页右上「编辑」可改）
+                state.homeChips.forEach { key ->
+                    if (key == "city" && !groups.hasGeo) return@forEach
+                    if (key == "prov" && !groups.hasGeo) return@forEach
+                    val label = when (key) {
+                        "city" -> groups.cityName.ifBlank { "本市" }
+                        else -> HomeChips.label(key)
+                    }
+                    ThemedChip(theme, label, chip == key, { onChip(key) })
                 }
-                ThemedChip(theme, "央广", chip == "cn", { onChip("cn") })
-                ThemedChip(theme, "音乐", chip == "cat:music", { onChip("cat:music") })
-                ThemedChip(theme, "交通", chip == "cat:traffic", { onChip("cat:traffic") })
-                ThemedChip(theme, "新闻", chip == "cat:news", { onChip("cat:news") })
+                ThemedChip(theme, "＋", false, { onCustomizeChips() })
             }
         }
         item(key = "sec") {
             Box(Modifier.padding(horizontal = 16.dp)) {
+                val secTitle = when {
+                    chip == "cn" -> "央广电台"
+                    chip == "fav" -> "我收藏的电台"
+                    chip == "recent" -> "播放历史"
+                    chip.startsWith("cat:") -> HomeChips.label(chip) + "电台"
+                    chip == "city" -> "${groups.cityName.ifBlank { "本市" }}电台"
+                    chip == "prov" -> "${groups.provName}省级电台"
+                    else -> "本地电台"
+                }
                 SectionHeader(
-                    theme, "本地电台",
-                    sub = if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}" else "未定位",
+                    theme, secTitle,
+                    sub = if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}" else "${filtered.size} 台",
                     action = "全部 →", onAction = onOpenAll,
                 )
             }
@@ -380,10 +411,24 @@ fun HomePage(
             }
         } else if (filtered.isEmpty()) {
             item(key = "empty") {
-                Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "这个筛选下没有电台", "换个筛选，或者去「全部」里逛逛。") }
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    when (chip) {
+                        "fav" -> EmptyHintCard(theme, "还没有收藏", "点电台行右侧的 ♥ 就能收藏，会出现在这里。")
+                        "recent" -> EmptyHintCard(theme, "还没有播放历史", "听过的电台会自动记在这里，最多 20 个。")
+                        else -> EmptyHintCard(theme, "这个筛选下没有电台", "换个筛选，或者去「全部」里逛逛。")
+                    }
+                }
             }
         } else {
-            stationItems(theme, state, vm, filtered, onMore)
+            stationItems(theme, state, vm, filtered, onMore, onPlay = { st ->
+                // 首页点击行为：收藏的台 → 直接去「收藏」页；不在本地/央广范围的台 → 去「历史」
+                val inLocal = st.prov == "cn" || (state.geo != null && st.prov == state.geo!!.prov)
+                when {
+                    st.id in state.favs -> onOpenFav()
+                    !inLocal -> onOpenRecent()
+                }
+                vm.play(st)
+            })
         }
     }
 }
@@ -625,28 +670,38 @@ fun ManagePage(
         // 线路同步（手动 → 存本地）
         item(key = "sync") {
             val sy = state.sync
-            ManageCard(theme, "同步线路", subtitle = "主源 RoamDial") {
+            val g = state.global
+            ManageCard(theme, "更新电台", subtitle = "主源 RoamDial") {
                 Text(
-                    "按台名去 RoamDial 取各台最新的流地址，写入本地保存；之后播放直接用本地地址，想更新时再点一次即可。",
+                    "从 RoamDial 拉取最新的电台名称清单（这个网站的台列表会不定期更新）。" +
+                        "只更新名称 / 分类 / 国家，**不会改动已存在本地的流链接**；" +
+                        "没有链接的台会在第一次播放时自动获取并保存。",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
                 Spacer(Modifier.height(10.dp))
-                if (sy.running) {
-                    Text(
-                        "正在同步 ${sy.done}/${sy.total} · 已更新 ${sy.updated} 台" +
-                            if (sy.current.isNotBlank()) "\n当前：${sy.current}" else "",
-                        color = theme.ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                    )
+                if (g.catalogLoading) {
+                    Text("正在更新电台清单…（约 4.4 万台，首次约 3-10 秒）", color = theme.ink, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    ThemedButton(theme, "停止同步", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 44.dp, onClick = { vm.cancelSync() })
+                    ThemedButton(theme, "更新中…", Modifier.fillMaxWidth(), BtnTone.SECONDARY, enabled = false, height = 44.dp, onClick = {})
                 } else {
                     ThemedButton(
-                        theme, "同步全部电台线路（${state.visible.size} 台）", Modifier.fillMaxWidth(),
-                        BtnTone.PRIMARY, icon = GlyphKind.REFRESH, height = 46.dp, onClick = { vm.syncStreams("all") },
+                        theme,
+                        if (g.catalogReady) "更新电台清单（当前 ${g.catalogSize} 台）" else "更新电台清单",
+                        Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.REFRESH, height = 46.dp,
+                        onClick = { vm.updateStations() },
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        if (sy.lastAt > 0) "上次同步：${fmtTime(sy.lastAt)} · 更新 ${sy.lastUpdated} 台" else "尚未同步过，当前使用内置采集时的线路",
+                        when {
+                            sy.lastAt > 0 -> "上次更新：${fmtTime(sy.lastAt)}"
+                            g.catalogReady -> "已缓存 ${g.catalogSize} 台名称" + if (g.catalogBuiltAt.isNotBlank()) " · 快照 ${g.catalogBuiltAt.take(16)}" else ""
+                            else -> "尚未更新过，进入「全球」页会自动更新一次"
+                        },
+                        color = theme.muted, fontSize = 11.sp,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "已缓存流链接：${StreamStore.count(appContext())} 台（播放过一次即保存）",
                         color = theme.muted, fontSize = 11.sp,
                     )
                 }
@@ -735,10 +790,27 @@ fun ManagePage(
         item(key = "author") { AuthorCard(theme, onCopyQq) }
         // 说明
         item(key = "about") {
-            Text(
-                "国内内置 ${state.all.count { it.builtin }} 个电台（央广 / 31 个省级行政区 / 多个城市），来自开源社区整理的公开直播源；流地址可能失效，用体检排查并重新配置。全球 4 万+ 电台在底部「全球」页（主源 RoamDial，备用 Radio Browser）。切换主题会同步更换桌面图标与通知控制台样式。",
-                color = theme.muted, fontSize = 11.sp, lineHeight = 17.sp, modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
-            )
+            val cn = state.all.count { it.builtin }
+            val g = state.global
+            val globalPart = when {
+                g.catalogReady && g.catalogSize > 0 -> "全球 ${g.catalogSize} 台（已缓存全量目录）"
+                g.catalogLoading -> "全球目录正在准备…"
+                else -> "全球 4 万+ 台（首次进入「全球」页时自动准备）"
+            }
+            Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+                Text(
+                    "电台总量：国内 $cn 台 ＋ $globalPart",
+                    color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "· 国内 $cn 台：央广 / 31 个省级行政区 / 多个城市，来自开源社区整理的公开直播源，内置在 App 里（「本地」「全部」页）。\n" +
+                        "· 全球台在底部「全球」页，主源 RoamDial（备用 Radio Browser），按需搜索，点「＋收藏」才会进入你的频道簿。\n" +
+                        "· 两套是分开的：全球台不会自动并入「全部」列表，所以「全部」页始终是国内那 $cn 台。\n" +
+                        "· 流地址可能失效，用「体检」排查、「同步线路」批量更新；切换主题会同步更换桌面图标与通知控制台样式。",
+                    color = theme.muted, fontSize = 11.sp, lineHeight = 17.sp,
+                )
+            }
         }
     }
 }
@@ -902,7 +974,7 @@ fun ThemeChooserCard(theme: AppTheme, currentKey: String, onPick: (String) -> Un
 private data class NavItem(val key: String, val label: String, val glyph: GlyphKind)
 
 private val NAV_ITEMS = listOf(
-    NavItem("local", "本地", GlyphKind.PIN),
+    NavItem("local", "首页", GlyphKind.PIN),
     NavItem("all", "全部", GlyphKind.GRID),
     NavItem("global", "全球", GlyphKind.GLOBE),
     NavItem("fav", "收藏", GlyphKind.HEART),

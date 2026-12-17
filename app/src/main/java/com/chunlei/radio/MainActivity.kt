@@ -71,6 +71,7 @@ import com.chunlei.radio.ui.ExportSheet
 import com.chunlei.radio.ui.FreqSheet
 import com.chunlei.radio.ui.FavPage
 import com.chunlei.radio.ui.GlobalPage
+import com.chunlei.radio.ui.HomeChipsSheet
 import com.chunlei.radio.ui.HomePage
 import com.chunlei.radio.ui.ImportSheet
 import com.chunlei.radio.ui.LocalGroups
@@ -119,6 +120,7 @@ private sealed interface Sheet {
     data class Preset(val st: Station) : Sheet
     data class Freq(val st: Station) : Sheet
     data object Dead : Sheet
+    data object HomeChipsEdit : Sheet
     data object Export : Sheet
     data object Import : Sheet
     data object ImportM3u : Sheet
@@ -270,6 +272,9 @@ fun AppRoot(vm: RadioViewModel) {
                         "local" -> HomePage(
                             theme = theme, state = state, vm = vm, groups = localGroups,
                             chip = homeChip, onChip = { homeChip = it },
+                            onOpenFav = { tab = "fav" },
+                            onOpenRecent = { tab = "fav" },
+                            onCustomizeChips = { sheet = Sheet.HomeChipsEdit },
                             onLocate = onLocate,
                             onPickProvince = { prov -> vm.setGeoManual(prov) },
                             onOpenAll = { tab = "all" },
@@ -353,6 +358,7 @@ fun AppRoot(vm: RadioViewModel) {
                     is Sheet.Preset -> PresetSheet(theme, vm, state, s.st, onDismiss = { sheet = null })
                     is Sheet.Freq -> FreqSheet(theme, vm, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Dead -> DeadSheet(theme, vm, state, onDismiss = { sheet = null }, onToast = { toast = it })
+                    Sheet.HomeChipsEdit -> HomeChipsSheet(theme, vm, state, onDismiss = { sheet = null })
                     Sheet.Export -> ExportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onCopy = { clipboard.setText(AnnotatedString(it)) })
                     Sheet.Import -> ImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onPaste = { clipboard.getText()?.text })
                     Sheet.ImportM3u -> M3uImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })

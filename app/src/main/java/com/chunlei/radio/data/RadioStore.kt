@@ -29,6 +29,9 @@ class RadioStore(context: Context) {
     /** 当前界面主题：ink / glass / signal / halo */
     var theme: String = "ink"
 
+    /** 首页显示哪几个筛选芯片（用户可在首页自定义；空 = 用默认） */
+    val homeChips = ArrayList<String>(HomeChips.defaultEnabled)
+
     // 上次界面位置（关闭重开恢复）
     var uiTab: String = "local"
     var uiChip: String = "all"
@@ -117,6 +120,15 @@ class RadioStore(context: Context) {
             val ig = o.optJSONArray("deadIgnored")
             if (ig != null) for (i in 0 until ig.length()) deadIgnored.add(ig.getString(i))
 
+            val hc = o.optJSONArray("homeChips")
+            if (hc != null && hc.length() > 0) {
+                homeChips.clear()
+                for (i in 0 until hc.length()) {
+                    val k = hc.optString(i)
+                    if (k.isNotBlank()) homeChips.add(k)
+                }
+            }
+
             if (o.has("last") && !o.isNull("last")) last = o.getString("last")
             volume = o.optDouble("volume", 0.8).toFloat().coerceIn(0f, 1f)
             seq = o.optInt("seq", 1)
@@ -184,6 +196,7 @@ class RadioStore(context: Context) {
             dead.forEach { (k, v) -> d.put(k, JSONObject().apply { put("at", v.at); put("url", v.url); put("note", v.note) }) }
         })
         o.put("deadIgnored", JSONArray(deadIgnored.toList()))
+        o.put("homeChips", JSONArray(homeChips.toList()))
         o.put("last", last ?: JSONObject.NULL)
         o.put("volume", volume.toDouble())
         o.put("seq", seq)

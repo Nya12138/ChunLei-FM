@@ -21,6 +21,8 @@ data class Station(
     val syncAt: Long = 0L,
     /** 同步来源（RoamDial 返回的台名） */
     val syncFrom: String = "",
+    /** 是否来自全球目录（RoamDial 全量快照 / Radio Browser）：参与搜索与收藏，但不进本地页、体检与通知队列 */
+    val world: Boolean = false,
 ) {
     /** 全部候选线路：主线路在前，最多 4 条 */
     val candidates: List<String>
@@ -77,6 +79,43 @@ data class SavedUi(
     val cardsIndex: Int = 0,
     val cardsOffset: Int = 0,
 )
+
+/** 首页电台上的一组筛选（用户可自定义显示哪些芯片） */
+object HomeChips {
+    /** 固定集合外的可选分类 */
+    val optional: List<Pair<String, String>> = linkedMapOf(
+        "city" to "本市",
+        "prov" to "本省",
+        "cn" to "央广",
+        "fav" to "收藏",
+        "recent" to "历史",
+        "cat:news" to "新闻",
+        "cat:traffic" to "交通",
+        "cat:music" to "音乐",
+        "cat:econ" to "经济",
+        "cat:culture" to "文艺曲艺",
+        "cat:life" to "生活都市",
+        "cat:sports" to "体育",
+        "cat:edu" to "教育少儿",
+        "cat:rural" to "乡村",
+        "cat:ethnic" to "民族语言",
+        "cat:foreign" to "国际外语",
+        "cat:other" to "其他",
+    ).toList()
+
+    /** 默认显示：本地 + 本市 + 本省 + 央广 + 新闻 + 交通 + 音乐 + 收藏 */
+    val defaultEnabled: List<String> = listOf("city", "prov", "cn", "fav", "recent", "cat:news", "cat:traffic", "cat:music")
+
+    fun label(key: String): String = when (key) {
+        "all" -> "全部本地"
+        "city" -> "本市"
+        "prov" -> "本省"
+        "cn" -> "央广"
+        "fav" -> "收藏"
+        "recent" -> "历史"
+        else -> if (key.startsWith("cat:")) Cats.label(key.removePrefix("cat:")) else key
+    }
+}
 
 /** 一次体检的结果摘要 */
 data class ScanSummary(val at: Long, val total: Int, val dead: Int, val skipped: Int)

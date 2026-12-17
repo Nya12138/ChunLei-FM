@@ -8,10 +8,8 @@ captures/
 .cxx/
 output-metadata.json
 
-# APK / AAB（构建产物）
-# app/build 等中间产物不入库；仅保留 dist/ 下用于分发的安装包
+# APK / AAB（构建产物，不入库；仓库只放源码）
 *.apk
-!dist/*.apk
 *.aab
 *.jks
 *.keystore

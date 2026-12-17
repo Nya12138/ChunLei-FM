@@ -20,6 +20,7 @@ import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.GlobalApi
 import com.chunlei.radio.data.GlobalCatalog
 import com.chunlei.radio.data.GlobalFmt
+import com.chunlei.radio.data.HomeChips
 import com.chunlei.radio.data.GlobalStation
 import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
@@ -32,6 +33,7 @@ import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.Station
+import com.chunlei.radio.data.StreamStore
 import com.chunlei.radio.data.StreamSync
 import com.chunlei.radio.data.WorldGeo
 import com.chunlei.radio.data.WorldLoc
@@ -60,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
 
@@ -105,6 +108,8 @@ data class UiState(
     val volume: Float = 0.8f,
     val scan: ScanState = ScanState(),
     val sync: SyncState = SyncState(),
+    /** 首页显示哪些集合芯片（用户可自定义） */
+    val homeChips: List<String> = HomeChips.defaultEnabled,
     val lastScan: ScanSummary? = null,
     val sleepRemainSec: Int? = null,
     val theme: String = "ink",
@@ -169,6 +174,44 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 列表构建
 
+    /**
+     * 把全球目录（RoamDial 全量快照 4 万多台）转成频道簿里的普通电台：
+     * 参与「全部」页搜索、收藏、最近播放，但标记 world=true，不进本地页 / 体检 / 通知队列。
+     * 目录未就绪时返回空列表。
+     */
+    private fun globalAsStations(): List<Station> {
+        if (!GlobalCatalog.isLoaded) return emptyList()
+        val out = ArrayList<Station>(GlobalCatalog.size)
+        for (r in GlobalCatalog.all()) {
+            val cat = GlobalFmt.catOf(r.genre, emptyList())
+            // 名称清单没有链接；只有播放过、链接已存本地的台才带上 url
+            val cached = StreamStore.get(application, "rd:" + r.id)
+            out.add(
+                Station(
+                    id = "g-rd-" + r.id,
+                    name = r.name,
+                    prov = r.cc.lowercase(Locale.US),
+                    city = r.state,
+                    cat = cat,
+                    url = cached?.url.orEmpty(),
+                    alts = cached?.alts.orEmpty(),
+                    src = "roamdial",
+                    freq = "",
+                    builtin = false,
+                    custom = false,
+                    edited = false,
+                    verified = false,
+                    world = true,
+                )
+            )
+        }
+        return out
+    }
+
+    private fun rebuildAll() {
+        refresh()
+    }
+
     private fun refresh() {
         val builtin = db.stations.map { s ->
             val ov = store.overrides[s.id]
@@ -185,7 +228,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         val custom = store.custom.map { it.copy(builtin = false, custom = true, edited = false) }
-        val all = builtin + custom
+        // 全球目录并入频道簿：全量快照就绪后，4 万多个全球台也成为可搜索、可收藏的一等公民
+        val world = globalAsStations()
+        val all = builtin + custom + world
         val hidden = store.hidden.toSet()
         val deleted = store.deleted.toSet()
         val visible = all.filter { it.id !in hidden && it.id !in deleted }
@@ -213,6 +258,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 theme = store.theme,
                 world = worldLoc,
                 global = st.global,
+                homeChips = store.homeChips.toList(),
             )
         }
         updateQueue()
@@ -367,15 +413,36 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun reallyPlay(st: Station) {
-        val list = st.candidates
-        if (list.isEmpty()) {
+        // 国内台：第一次播放时去 RoamDial 取一次链接并存本地（之后直接用本地/内置地址）
+        if (!st.world && !st.id.startsWith("g-")) {
+            val key = "cn:" + st.id
+            val cached = StreamStore.get(application, key)
+            if (cached != null) {
+                val list = (listOf(cached.url) + cached.alts + st.candidates).distinct()
+                    .filter { it.startsWith("http") }.take(4)
+                cands = list.ifEmpty { st.candidates }
+            } else {
+                cands = st.candidates
+                fetchAndStoreCn(st, key)
+            }
+        } else {
+            cands = st.candidates
+        }
+        if (cands.isEmpty()) {
             _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "未配置有效的流地址") }
             return
         }
-        cands = list
         candIdx = 0
         playRun++
         playCandidate(0)
+    }
+
+    /** 后台为国内台取一次链接并存本地（不阻塞起播；失败就用内置地址） */
+    private fun fetchAndStoreCn(st: Station, key: String) {
+        if (st.edited) return
+        viewModelScope.launch {
+            runCatching { StreamStore.resolveLegacy(application, key, st) }
+        }
     }
 
     private fun playCandidate(i: Int) {
@@ -439,7 +506,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 本地队列（本市 → 本省省级 → 央广），供通知控制台与首页“上台/下台”共用同一顺序 */
     private fun buildLocalQueue(): List<Station> {
-        val v = _ui.value.visible
+        // 全球目录里的台不进本地队列（数量太大，且不属于「本地台」）
+        val v = _ui.value.visible.filter { !it.world }
         val g = store.geo
         val list = ArrayList<Station>()
         if (g != null) {
@@ -525,7 +593,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun pickInitialStation(): Station? {
         val g = store.geo
-        val v = _ui.value.visible
+        val v = _ui.value.visible.filter { !it.world }
         if (g != null) {
             v.firstOrNull { it.prov == g.prov && g.city.isNotBlank() && it.city == g.city }?.let { return it }
             v.firstOrNull { it.prov == g.prov && it.city.isBlank() }?.let { return it }
@@ -1019,7 +1087,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.scan.running) return
         val state = _ui.value
         val targets = LinkedHashMap<String, Station>()
-        state.visible.forEach { targets[it.id] = it }
+        state.visible.filter { !it.world }.forEach { targets[it.id] = it }
         state.all.filter { it.id in state.dead }.forEach { targets[it.id] = it }
         val testable = targets.values.filter { it.candidates.isNotEmpty() && it.id !in state.deleted }
         val skipped = targets.size - testable.size
@@ -1147,35 +1215,70 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 准备全量目录：先读本地缓存（秒开），没有或过期再下载解析 44,020 台。
      * 完成后「全球」页就能列出全部电台，而不是被搜索接口的 25 条上限卡住。
      */
+    /**
+     * 「更新电台」：从 RoamDial 拉最新**名称清单**（不含流链接），存本地。
+     * 只刷新名称 / 分类 / 国家；已存在本地的流链接完全不动（StreamStore 独立保存）。
+     */
+    fun updateStations() {
+        if (_ui.value.global.catalogLoading) return
+        _ui.update { it.copy(global = it.global.copy(catalogLoading = true, error = "")) }
+        viewModelScope.launch {
+            val r = runCatching { GlobalCatalog.refresh(application) }
+            r.onSuccess { n ->
+                _ui.update {
+                    it.copy(
+                        global = it.global.copy(
+                            catalogLoading = false, catalogReady = true,
+                            catalogSize = n, catalogBuiltAt = GlobalCatalog.snapshot,
+                        ),
+                        sync = it.sync.copy(lastAt = System.currentTimeMillis(), lastUpdated = n),
+                    )
+                }
+                rebuildAll()
+                val g = _ui.value.global
+                if (g.loaded) globalSearch(g.query, g.genre, g.country, g.city)
+                messages.tryEmit("电台清单已更新：$n 台（已存链接的电台不受影响）")
+            }.onFailure { e ->
+                _ui.update {
+                    it.copy(global = it.global.copy(catalogLoading = false, error = "更新失败：" + GlobalApi.describeError(e)))
+                }
+                messages.tryEmit("更新电台失败：" + GlobalApi.describeError(e))
+            }
+        }
+    }
+
     fun ensureCatalog(force: Boolean = false) {
         if (_ui.value.global.catalogLoading) return
-        if (!force && GlobalCatalog.isLoaded && GlobalCatalog.cacheFresh(application)) {
-            _ui.update {
-                it.copy(global = it.global.copy(catalogReady = true, catalogSize = GlobalCatalog.size, catalogBuiltAt = GlobalCatalog.snapshot))
-            }
-            return
-        }
+        // 先读本地名称清单（有就直接用，不联网）
         if (!force && GlobalCatalog.loadCache(application)) {
             _ui.update {
                 it.copy(global = it.global.copy(catalogReady = true, catalogSize = GlobalCatalog.size, catalogBuiltAt = GlobalCatalog.snapshot))
             }
-            // 缓存较旧时后台静默更新，不打扰当前浏览
-            if (!GlobalCatalog.cacheFresh(application)) {
-                viewModelScope.launch { runCatching { GlobalCatalog.refresh(application) } }
-            }
+            rebuildAll()
             return
         }
+        // 本地没有（或强制刷新）：走「更新电台」
         _ui.update { it.copy(global = it.global.copy(catalogLoading = true, error = "")) }
         viewModelScope.launch {
-            val r = runCatching { GlobalCatalog.refresh(application, force) }
+            val r = runCatching { GlobalCatalog.refresh(application) }
             r.onSuccess { n ->
                 _ui.update {
-                    it.copy(global = it.global.copy(catalogLoading = false, catalogReady = true, catalogSize = n, catalogBuiltAt = GlobalCatalog.snapshot))
+                    it.copy(
+                        global = it.global.copy(
+                            catalogLoading = false, catalogReady = true,
+                            catalogSize = n, catalogBuiltAt = GlobalCatalog.snapshot,
+                        ),
+                        sync = it.sync.copy(lastAt = System.currentTimeMillis(), lastUpdated = n),
+                    )
                 }
-                messages.tryEmit("全球目录已就绪：$n 台（含国家/分类/流地址）")
+                rebuildAll()
+                // 首屏可能在清单就绪前用 25 条接口查过，这里自动重查
+                val g = _ui.value.global
+                if (g.loaded) globalSearch(g.query, g.genre, g.country, g.city)
+                messages.tryEmit("电台清单已就绪：$n 台")
             }.onFailure { e ->
                 _ui.update {
-                    it.copy(global = it.global.copy(catalogLoading = false, error = "目录下载失败：" + GlobalApi.describeError(e)))
+                    it.copy(global = it.global.copy(catalogLoading = false, error = "更新失败：" + GlobalApi.describeError(e)))
                 }
             }
         }
@@ -1316,18 +1419,28 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.global.resolvingId == gs.id) return
         globalQueue = if (queue.isEmpty()) listOf(gs) else queue
         globalCurrent = gs
-        _ui.update { it.copy(global = it.global.copy(resolvingId = gs.id, nowTitle = gs.nowTitle, nowStationId = gs.id)) }
+        val cached = StreamStore.has(application, gs.source + ":" + gs.id)
+        _ui.update {
+            it.copy(
+                global = it.global.copy(
+                    resolvingId = gs.id, nowTitle = gs.nowTitle, nowStationId = gs.id,
+                    playbackHint = if (cached) "使用本地已存链接" else "首次播放，正在获取链接…",
+                )
+            )
+        }
         viewModelScope.launch {
-            val res = runCatching { GlobalApi.toPlayable(gs) }
-            res.onSuccess { st ->
-                _ui.update { it.copy(global = it.global.copy(resolvingId = "")) }
-                play(st)
-                updateQueue()
-                if (gs.source == "rd") fetchGlobalNow(gs)
-            }.onFailure { e ->
-                _ui.update { it.copy(global = it.global.copy(resolvingId = "")) }
-                messages.tryEmit("无法播放「${gs.name}」：${GlobalApi.describeError(e)}")
+            // 第一次播放才取链接；取到写入本地，之后直接用本地
+            val urls = runCatching { StreamStore.resolve(application, gs) }.getOrNull().orEmpty()
+            if (urls.isEmpty()) {
+                _ui.update { it.copy(global = it.global.copy(resolvingId = "", playbackHint = "")) }
+                messages.tryEmit("无法播放「${gs.name}」：该台暂时取不到可用链接")
+                return@launch
             }
+            val st = GlobalApi.stationOf(gs, urls)
+            _ui.update { it.copy(global = it.global.copy(resolvingId = "", playbackHint = "")) }
+            play(st)
+            updateQueue()
+            if (gs.source == "rd") fetchGlobalNow(gs)
         }
     }
 
@@ -1392,6 +1505,29 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
             )
         }
+    }
+
+    // ============================================================ 首页集合自定义
+
+    /** 保存首页要显示的集合芯片（按传入顺序展示） */
+    fun setHomeChips(keys: List<String>) {
+        store.homeChips.clear()
+        keys.distinct().forEach { k -> if (k.isNotBlank()) store.homeChips.add(k) }
+        if (store.homeChips.isEmpty()) store.homeChips.addAll(HomeChips.defaultEnabled)
+        store.save()
+        refresh()
+        messages.tryEmit("首页电台集合已更新（${store.homeChips.size} 项）")
+    }
+
+    /** 加/减一个集合芯片 */
+    fun toggleHomeChip(key: String) {
+        val cur = store.homeChips.toMutableList()
+        if (cur.contains(key)) cur.remove(key) else cur.add(key)
+        setHomeChips(cur)
+    }
+
+    fun resetHomeChips() {
+        setHomeChips(HomeChips.defaultEnabled)
     }
 
     // ============================================================ 线路同步（手动 → 存本地）

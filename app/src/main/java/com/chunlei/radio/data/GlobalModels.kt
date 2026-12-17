@@ -76,6 +76,8 @@ data class GlobalState(
     val catalogBuiltAt: String = "",
     /** 当前结果是否被截断（避免一次渲染几万行） */
     val truncated: Boolean = false,
+    /** 播放时的链接来源提示（本地已存 / 首次获取中） */
+    val playbackHint: String = "",
 )
 
 data class GlobalSearchResult(

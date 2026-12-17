@@ -359,6 +359,28 @@ object GlobalApi {
         (gs.name + "|" + gs.countryCode).lowercase(Locale.US).replace(Regex("\\s+"), " ").trim()
 
     /** 解析出可播放线路并转成春雷通用的 Station */
+    /** 已经拿到链接（本地缓存 / 名称清单自带）→ 转成春雷通用 Station */
+    fun stationOf(gs: GlobalStation, urls: List<String>): Station {
+        val clean = urls.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct()
+        val freq = StationFmt.normalizeInput(gs.frequency).orEmpty()
+        return Station(
+            id = "g-" + gs.source + "-" + gs.id,
+            name = gs.name,
+            prov = gs.countryCode.lowercase(Locale.US),
+            city = gs.city,
+            cat = GlobalFmt.catOf(gs.genre, gs.tags),
+            url = clean.firstOrNull().orEmpty(),
+            alts = clean.drop(1).take(3),
+            src = if (gs.source == "rb") "radiobrowser" else "roamdial",
+            freq = freq,
+            builtin = false,
+            custom = false,
+            edited = false,
+            verified = gs.healthOk == true,
+            world = true,
+        )
+    }
+
     suspend fun toPlayable(gs: GlobalStation): Station {
         val streams: List<GlobalStream> = if (gs.urlResolved.isNotBlank()) {
             // 全量目录 / Radio Browser 结果自带流地址，直接用，不再多发一次请求
@@ -384,23 +406,7 @@ object GlobalApi {
                 { codecRank(it.codec) },
             )
         )
-        val best = sorted.first()
-        val freq = StationFmt.normalizeInput(gs.frequency).orEmpty()
-        return Station(
-            id = "g-" + gs.source + "-" + gs.id,
-            name = gs.name,
-            prov = gs.countryCode.lowercase(Locale.US),
-            city = gs.city,
-            cat = GlobalFmt.catOf(gs.genre, gs.tags),
-            url = best.url,
-            alts = sorted.drop(1).map { it.url }.distinct().take(3),
-            src = if (gs.source == "rb") "radiobrowser" else "roamdial",
-            freq = freq,
-            builtin = false,
-            custom = false,
-            edited = false,
-            verified = gs.healthOk == true,
-        )
+        return stationOf(gs, sorted.map { it.url })
     }
 
     private fun codecRank(codec: String): Int {
