@@ -195,9 +195,15 @@ fun AppRoot(vm: RadioViewModel) {
         if (g == null) {
             LocalGroups(hasGeo = false)
         } else {
-            val v = state.visible
-            val cityList = if (g.city.isNotBlank()) v.filter { it.prov == g.prov && it.city == g.city }.sortedBy { it.name } else emptyList()
-            val provList = v.filter { it.prov == g.prov && it.city.isBlank() }.sortedBy { it.name }
+            val v = state.visible.filter { !it.world }
+            // 目录里的 city 是英文州名（如 Jiangsu Sheng），不能再按中文市名精确匹配：
+            //   「本市」= 台名里含本市名的（命中则用命中，否则退回本省全部）
+            //   「本省」= 该省全部
+            val provAll = v.filter { it.prov == g.prov }.sortedBy { it.name }
+            val cityList = if (g.city.isNotBlank()) {
+                val nameHit = provAll.filter { it.name.contains(g.city) }
+                nameHit.ifEmpty { provAll }
+            } else emptyList()
             val national = v.filter { it.prov == "cn" }.sortedBy { it.name }
             LocalGroups(
                 hasGeo = true,
@@ -205,7 +211,7 @@ fun AppRoot(vm: RadioViewModel) {
                 cityName = g.city,
                 srcLabel = vm.locSrcLabel(g.src),
                 city = cityList,
-                province = provList,
+                province = provAll,
                 national = national,
             )
         }
@@ -213,16 +219,19 @@ fun AppRoot(vm: RadioViewModel) {
 
     val allFiltered: List<Station> = remember(state.visible, provFilter, cityFilter, catFilter, query) {
         val q = query.trim().lowercase()
-        state.visible.filter { st ->
-            (provFilter == "all" || st.prov == provFilter) &&
-                (cityFilter.isEmpty() || st.city == cityFilter) &&
-                (catFilter == "all" || st.cat == catFilter) &&
-                (
-                    q.isEmpty() || st.name.lowercase().contains(q) || st.freq.lowercase().contains(q) ||
-                        st.city.lowercase().contains(q) || (provNameMap[st.prov] ?: "").contains(q) ||
-                        Cats.label(st.cat).contains(q)
-                    )
-        }.sortedWith(compareBy<Station>({ provOrder[it.prov] ?: 99 }, { if (it.city.isBlank()) "0" else it.city }, { it.name }))
+        state.visible
+            // 「中国」页只列国内台：必须排除海外台（world=true），否则会混进美国/德国等台
+            .filter { !it.world }
+            .filter { st ->
+                (provFilter == "all" || st.prov == provFilter) &&
+                    (cityFilter.isEmpty() || st.city == cityFilter) &&
+                    (catFilter == "all" || st.cat == catFilter) &&
+                    (
+                        q.isEmpty() || st.name.lowercase().contains(q) || st.freq.lowercase().contains(q) ||
+                            st.city.lowercase().contains(q) || (provNameMap[st.prov] ?: "").contains(q) ||
+                            Cats.label(st.cat).contains(q)
+                        )
+            }.sortedWith(compareBy<Station>({ provOrder[it.prov] ?: 99 }, { if (it.city.isBlank()) "0" else it.city }, { it.name }))
     }
     val shownAll = allFiltered.take(limit)
     val favList = remember(state.visible, state.favs) {

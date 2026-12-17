@@ -132,6 +132,9 @@ object StreamStore {
     /**
      * 国内台（内置库）取链接：按台名去 RoamDial 查一次，命中就存本地。
      * 未命中/失败返回 null（调用方继续用内置地址）。
+     *
+     * 内置库的台名常带地名前缀，如「吉林长春·长春城市生活广播 (先锋1063)」，
+     * 主源里只叫「长春城市生活广播」，所以先按全名查，查不到再用**核心名**多轮重试。
      */
     suspend fun resolveLegacy(ctx: Context, key: String, st: Station): Entry? = withContext(Dispatchers.IO) {
         get(ctx, key)?.let { return@withContext it }
@@ -140,43 +143,111 @@ object StreamStore {
             st.prov.length == 2 -> st.prov.uppercase(Locale.US)
             else -> ""
         }
-        val list = runCatching { RoamDialApi.search(st.name, country, "", "", "", 8) }.getOrNull()
-            ?: runCatching { RoamDialApi.search(st.name, "", "", "", "", 8) }.getOrNull()
-            ?: return@withContext null
-        if (list.isEmpty()) return@withContext null
-        val best = list.maxByOrNull { nameScore(st.name, it.name) } ?: return@withContext null
-        if (nameScore(st.name, best.name) < 40) return@withContext null
-        val streams = runCatching { RoamDialApi.streams(best.id) }.getOrNull().orEmpty()
-            .filter { it.url.startsWith("http") }
-            .sortedWith(compareBy<GlobalStream>({ if (it.ok) 0 else 1 }, { if (it.https) 0 else 1 }, { -it.br }))
-        if (streams.isEmpty()) return@withContext null
-        val e = Entry(
-            url = streams.first().url,
-            alts = streams.drop(1).map { it.url }.distinct().take(3),
-            at = System.currentTimeMillis(),
-            codec = streams.first().codec,
-            br = streams.first().br,
-        )
-        synchronized(map) { map[key] = e }
-        append(ctx, key, e)
-        e
+        val tried = LinkedHashSet<String>()
+        tried.add(st.name)
+        coreName(st.name)?.let { tried.add(it) }
+        // 去掉括号补充说明后再试一轮
+        stripParen(st.name).let { if (it.isNotBlank() && it != st.name) tried.add(it) }
+
+        for (candidate in tried) {
+            val list = runCatching { RoamDialApi.search(candidate, country, "", "", "", 10) }.getOrNull()
+                ?: runCatching { RoamDialApi.search(candidate, "", "", "", "", 10) }.getOrNull()
+                ?: continue
+            if (list.isEmpty()) continue
+            val best = list.maxByOrNull { nameScore(st.name, it.name) } ?: continue
+            if (nameScore(st.name, best.name) < 30) continue
+            val streams = runCatching { RoamDialApi.streams(best.id) }.getOrNull().orEmpty()
+                .filter { it.url.startsWith("http") }
+                .sortedWith(compareBy<GlobalStream>({ if (it.ok) 0 else 1 }, { if (it.https) 0 else 1 }, { -it.br }))
+            if (streams.isEmpty()) continue
+            val e = Entry(
+                url = streams.first().url,
+                alts = streams.drop(1).map { it.url }.distinct().take(3),
+                at = System.currentTimeMillis(),
+                codec = streams.first().codec,
+                br = streams.first().br,
+            )
+            synchronized(map) { map[key] = e }
+            append(ctx, key, e)
+            return@withContext e
+        }
+        null
     }
+
+    /** 去掉地名前缀：「吉林长春·长春城市生活广播」→「长春城市生活广播」 */
+    private fun coreName(raw: String): String? {
+        val noParen = stripParen(raw)
+        // 中文间隔号 · 前面通常是「省·市」级前缀
+        val idx = noParen.indexOf('·')
+        if (idx in 1 until noParen.length - 1) {
+            val after = noParen.substring(idx + 1).trim()
+            if (after.length >= 3) return after
+        }
+        // 「吉林长春」这类省+市连写：取后 2-6 个字作为市名再拼上剩余部分
+        return null
+    }
+
+    /** 去掉括号补充说明 */
+    private fun stripParen(raw: String): String =
+        raw.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "").trim()
 
     /** 台名相似度：去括号 / 去频率 / 去通用词后比较 */
     private fun nameScore(a: String, b: String): Int {
         fun n(raw: String): String {
-            var s = raw.lowercase(Locale.US)
-            s = s.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "")
+            var s = stripParen(raw).lowercase(Locale.US)
             s = s.replace(Regex("(fm|am)\\s*\\d+(\\.\\d+)?", RegexOption.IGNORE_CASE), "")
             s = s.replace(Regex("\\b(cnr|cnr-?\\d+|radio|fm|am|hls|hd|live|在线|广播|电台|频率)\\b"), "")
-            return s.replace(Regex("[\\s\\-_·・,，.。:：/\\\\|]+"), "").trim()
+            s = s.replace(Regex("[\\s\\-·・,，.。:：/\\\\|]+"), "").trim()
+            return s
         }
         val x = n(a)
         val y = n(b)
         if (x.isEmpty() || y.isEmpty()) return 0
         if (x == y) return 100
-        if (y.contains(x) || x.contains(y)) return 70 - kotlin.math.abs(x.length - y.length).coerceAtMost(20)
+        if (y.contains(x) || x.contains(y)) {
+            return 70 - kotlin.math.abs(x.length - y.length).coerceAtMost(20)
+        }
+        // 去掉前缀后仍包含也算（「吉林长春长春城市生活广播」含「长春城市生活广播」）
+        val cy = coreName(a)?.let { n(it) }.orEmpty()
+        if (cy.isNotEmpty() && (n(b).contains(cy) || cy.contains(n(b)))) {
+            return 75 - kotlin.math.abs(cy.length - n(b).length).coerceAtMost(20)
+        }
+        // 反向：本地名被主源名包含的部分够长也算
+        if (x.length >= 3 && y.length >= 3) {
+            val common = longestCommon(x, y)
+            if (common >= 4) return 40 + common
+        }
         return 0
+    }
+
+    /** 最长公共子串长度 */
+    private fun longestCommon(a: String, b: String): Int {
+        if (a.isEmpty() || b.isEmpty()) return 0
+        val dp = IntArray(b.length + 1)
+        var best = 0
+        for (i in 1..a.length) {
+            var prev = 0
+            for (j in 1..b.length) {
+                val tmp = dp[j]
+                dp[j] = if (a[i - 1] == b[j - 1]) prev + 1 else 0
+                if (dp[j] > best) best = dp[j]
+                prev = tmp
+            }
+        }
+        return best
+    }
+
+    /** 直接写入一条链接（换源/手动配置后调用，之后播放直接用） */
+    fun put(ctx: Context, key: String, url: String, alts: List<String> = emptyList()) {
+        if (!url.startsWith("http")) return
+        load(ctx)
+        val e = Entry(
+            url = url,
+            alts = alts.filter { it.startsWith("http") && it != url }.distinct().take(3),
+            at = System.currentTimeMillis(),
+        )
+        synchronized(map) { map[key] = e }
+        append(ctx, key, e)
     }
 
     /** 清空本地流链接（管理页「清除已缓存链接」用） */

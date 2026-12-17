@@ -532,7 +532,7 @@ fun DeadSheet(theme: AppTheme, vm: RadioViewModel, state: UiState, onDismiss: ()
                             }
                         }
                     })
-                    ThemedButton(theme, "自动换源", Modifier.weight(1f), BtnTone.SECONDARY, height = 38.dp, textSize = 12.sp, onClick = { vm.autoFixDead(); onDismiss() })
+                    ThemedButton(theme, "自动换源（联网）", Modifier.weight(1f), BtnTone.SECONDARY, height = 38.dp, textSize = 12.sp, onClick = { vm.autoFixDead(); onDismiss() })
                     ThemedButton(theme, "全部忽略", Modifier.weight(1f), BtnTone.SECONDARY, height = 38.dp, textSize = 12.sp, onClick = { vm.ignoreAllDead(); onDismiss() })
                 }
                 Text(

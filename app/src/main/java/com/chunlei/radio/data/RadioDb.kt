@@ -92,32 +92,9 @@ class RadioDb private constructor(
                 provs.add(Province(o.getString("id"), o.getString("name"), bbox, cities))
             }
 
-            val stations = ArrayList<Station>()
-            val sArr = root.optJSONArray("stations") ?: JSONArray()
-            for (i in 0 until sArr.length()) {
-                val o = sArr.getJSONObject(i)
-                val alts = ArrayList<String>()
-                val aArr = o.optJSONArray("alts")
-                if (aArr != null) for (j in 0 until aArr.length()) alts.add(aArr.getString(j))
-                stations.add(
-                    Station(
-                        id = o.getString("id"),
-                        name = o.getString("name"),
-                        prov = o.getString("prov"),
-                        city = o.optString("city", ""),
-                        cat = o.optString("cat", "other"),
-                        url = o.getString("url"),
-                        alts = alts,
-                        src = o.optString("src", ""),
-                        freq = o.optString("freq", ""),
-                        builtin = true,
-                        custom = false,
-                        edited = false,
-                        verified = o.optInt("vf", 0) == 1,
-                    )
-                )
-            }
-            return RadioDb(provs, stations)
+            // 不再内置任何电台：所有电台统一来自 RoamDial 目录（含国内台）。
+            // 这里只保留「省份 / 城市 / 经纬度」用于定位与筛选，stations 恒为空。
+            return RadioDb(provs, emptyList())
         }
     }
 }

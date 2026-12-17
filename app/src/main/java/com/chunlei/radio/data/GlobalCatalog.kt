@@ -35,9 +35,15 @@ object GlobalCatalog {
         val genreZh: String,
         val lang: String,
         val br: Int,
+        /** 纬度 ×100（RoamDial 原样存储），如 3987 = 39.87°N */
         val lat: Int,
+        /** 经度 ×100，如 11638 = 116.38°E */
         val lon: Int,
-    )
+    ) {
+        val latDeg: Double get() = lat / 100.0
+        val lonDeg: Double get() = lon / 100.0
+        val hasGeo: Boolean get() = lat != 0 || lon != 0
+    }
 
     private const val CACHE_VERSION = 2
     private const val MAX_ROWS = 60_000

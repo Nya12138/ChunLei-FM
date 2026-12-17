@@ -63,6 +63,14 @@ import com.chunlei.radio.vm.RadioViewModel
 import com.chunlei.radio.vm.UiState
 import kotlin.math.cos
 import kotlin.math.sin
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 
 // ============================================================================
 // 数据与工具
@@ -124,6 +132,32 @@ fun StationListItem(
 }
 
 /** 列表渲染：INK/SIGNAL 一行一项；GLASS/HALO 每 12 行包进一张玻璃卡/暗卡 */
+/** 列表骨架屏：与 StationListItem 同高，带呼吸动画 */
+@Composable
+private fun StationRowSkeleton(theme: AppTheme) {
+    val transition = rememberInfiniteTransition(label = "sk")
+    val alpha by transition.animateFloat(
+        initialValue = 0.32f, targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "a",
+    )
+    Row(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = if (theme.isInk) 6.dp else 16.dp, vertical = 3.dp)
+            .cardSurface(theme, bg = theme.cardBg)
+            .padding(horizontal = 13.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(theme.muted.copy(alpha = alpha * 0.32f)))
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Box(Modifier.fillMaxWidth(0.58f).height(12.dp).clip(RoundedCornerShape(4.dp)).background(theme.ink.copy(alpha = alpha * 0.2f)))
+            Box(Modifier.fillMaxWidth(0.36f).height(9.dp).clip(RoundedCornerShape(4.dp)).background(theme.muted.copy(alpha = alpha * 0.26f)))
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(Modifier.size(22.dp).clip(CircleShape).background(theme.muted.copy(alpha = alpha * 0.24f)))
+    }
+}
+
 private fun LazyListScope.stationItems(
     theme: AppTheme,
     state: UiState,
@@ -140,7 +174,7 @@ private fun LazyListScope.stationItems(
             }
         }
     } else {
-        itemsIndexed(list) { i, st -> StationListItem(theme, state, vm, st, i, onMore, onPlay = onPlay) }
+        itemsIndexed(list, key = { _, st -> st.id }) { i, st -> StationListItem(theme, state, vm, st, i, onMore, onPlay = onPlay) }
     }
 }
 
@@ -451,7 +485,22 @@ fun AllPage(
     val cities = remember(state.provs, provFilter) {
         state.provs.firstOrNull { it.id == provFilter }?.cities ?: emptyList()
     }
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
+    // 流式加载：滑到距底 8 项时自动加载下一批（虚拟化由 LazyColumn 保证）
+    val allListState = rememberLazyListState()
+    LaunchedEffect(allListState, hasMore, list.size) {
+        snapshotFlow {
+            val info = allListState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            info.totalItemsCount > 0 && last >= info.totalItemsCount - 8
+        }.collect { nearEnd ->
+            if (nearEnd && hasMore) onShowMore()
+        }
+    }
+    LazyColumn(
+        state = allListState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp),
+    ) {
         item(key = "search") {
             Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 ThemedField(theme, query, onQuery, Modifier.fillMaxWidth(), placeholder = "搜索电台名称 / 频率 / 城市", singleLine = true)
@@ -499,9 +548,11 @@ fun AllPage(
             stationItems(theme, state, vm, list, onMore)
         }
         if (hasMore) {
+            // 骨架屏：滑动到这里时下一批已在加载，占位行避免白屏跳动
+            items(3) { StationRowSkeleton(theme) }
             item(key = "more") {
-                Box(Modifier.padding(16.dp)) {
-                    ThemedButton(theme, "显示更多电台", Modifier.fillMaxWidth(), BtnTone.SECONDARY, onClick = onShowMore)
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Text("继续下滑加载更多", color = theme.muted, fontSize = 11.sp)
                 }
             }
         }
@@ -633,7 +684,7 @@ fun ManagePage(
         item(key = "scan") {
             ManageCard(theme, "电台体检 · 一键测试") {
                 Text(
-                    "逐个探测当前列表：失效的自动隐藏并记入「失效电台」，可再逐个重新配置；主线路失效但备用源可用的自动换源。",
+                    "逐个探测当前列表：失效的自动隐藏并记入「失效电台」。之后可用「自动换源」联网重新获取地址，或逐个手动重新配置。",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -705,15 +756,33 @@ fun ManagePage(
                 if (deadList.isEmpty()) {
                     Text("暂无失效电台。体检失败或被手动标记的电台会出现在这里。", color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
                 } else {
-                    Text("已自动隐藏。可重新配置线路、自动换用备用源，或忽略并恢复显示。", color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+                    Text(
+                        "已自动隐藏。「自动换源」会先从网上重新拉取这些台的最新地址（主源 RoamDial），" +
+                            "拿到能用的就写回本地；联网也不通时才回退本地备用源。",
+                        color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                    )
                     deadList.take(3).forEach { st ->
                         Text("· ${st.name}" + if (st.city.isNotBlank()) "（${st.city}）" else "", color = theme.ink, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
                     }
                     if (deadList.size > 3) Text("… 共 ${deadList.size} 个", color = theme.muted, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
                     Spacer(Modifier.height(10.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemedButton(theme, "重新配置", Modifier.weight(1f), BtnTone.PRIMARY, icon = GlyphKind.EDIT, height = 42.dp, onClick = onOpenDead)
-                        ThemedButton(theme, "自动换源", Modifier.weight(1f), BtnTone.SECONDARY, height = 42.dp, onClick = { vm.autoFixDead() })
+                    val fixing = state.sync.running
+                    if (fixing) {
+                        Text(
+                            "正在联网换源 ${state.sync.done}/${state.sync.total} · 已修复 ${state.sync.updated} 台" +
+                                if (state.sync.current.isNotBlank()) "\n当前：${state.sync.current}" else "",
+                            color = theme.ink, fontSize = 12.sp, lineHeight = 18.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemedButton(theme, "重新配置", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.EDIT, height = 42.dp, onClick = onOpenDead)
+                            ThemedButton(theme, "停止", Modifier.weight(1f), BtnTone.DANGER, height = 42.dp, onClick = { vm.cancelSync() })
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemedButton(theme, "重新配置", Modifier.weight(1f), BtnTone.PRIMARY, icon = GlyphKind.EDIT, height = 42.dp, onClick = onOpenDead)
+                            ThemedButton(theme, "自动换源（联网）", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.REFRESH, height = 42.dp, onClick = { vm.autoFixDead() })
+                        }
                     }
                 }
             }
@@ -782,24 +851,21 @@ fun ManagePage(
         item(key = "author") { AuthorCard(theme, onCopyQq) }
         // 说明
         item(key = "about") {
-            val cn = state.all.count { it.builtin }
+            val cn = state.all.count { !it.world }
+            val world = state.all.count { it.world }
             val g = state.global
-            val globalPart = when {
-                g.catalogReady && g.catalogSize > 0 -> "全球 ${g.catalogSize} 台（已缓存全量目录）"
-                g.catalogLoading -> "全球目录正在准备…"
-                else -> "全球 4 万+ 台（首次进入「全球」页时自动准备）"
-            }
             Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
                 Text(
-                    "电台总量：国内 $cn 台 ＋ $globalPart",
+                    "电台总量：$cn 台国内 ＋ $world 台海外" +
+                        if (g.catalogReady) "（目录共 ${g.catalogSize} 台）" else "",
                     color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold, lineHeight = 18.sp,
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "· 国内 $cn 台：央广 / 31 个省级行政区 / 多个城市，来自开源社区整理的公开直播源，内置在 App 里（「本地」「全部」页）。\n" +
-                        "· 全球台在底部「全球」页，主源 RoamDial（备用 Radio Browser），按需搜索，点「＋收藏」才会进入你的频道簿。\n" +
-                        "· 两套是分开的：全球台不会自动并入「全部」列表，所以「全部」页始终是国内那 $cn 台。\n" +
-                        "· 流地址可能失效，用「体检」排查、「同步线路」批量更新；切换主题会同步更换桌面图标与通知控制台样式。",
+                    "· 全部电台统一来自 RoamDial 主源目录，App 内不再内置任何电台数据；国内台按省份归类，进入「首页」「中国」页。\n" +
+                        "· 首次启动会拉一次电台清单（约 4 万条名称，含分类与国家），之后从本地缓存秒开；想拉最新名单点「更新电台」。\n" +
+                        "· 流地址不在清单里：每台在第一次播放时自动获取并保存到本地，之后播放直接用本地地址。\n" +
+                        "· 播放失败可在「体检」里批量测速，失效的用「自动换源」联网重新获取。",
                     color = theme.muted, fontSize = 11.sp, lineHeight = 17.sp,
                 )
             }

@@ -18,6 +18,7 @@ import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.DeadInfo
 import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.GlobalApi
+import com.chunlei.radio.data.CnGeo
 import com.chunlei.radio.data.GlobalCatalog
 import com.chunlei.radio.data.GlobalFmt
 import com.chunlei.radio.data.HomeChips
@@ -123,7 +124,7 @@ data class UiState(
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private val application = app
-    private val db = RadioDb.load(app)
+    private val db = RadioDb.load(app).also { CnGeo.init(it.provinces) }
     private val store = RadioStore(app)
     private val locator = GeoLocator(app, db)
     private val worldGeo: WorldGeo = run { WorldGeo.init(app); WorldGeo.get()!! }
@@ -164,6 +165,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         worldLoc = worldGeo.fromGeo(store.geo, db.provinces.map { it.id }.toSet())
+        // 不再内置电台：先把本地的 RoamDial 名称清单读进内存，列表才有内容
+        GlobalCatalog.loadCache(application)
+        StreamStore.load(application)
         refresh()
         restoreLast()
         connectController()
@@ -171,6 +175,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         RadioBridge.onToggle = { togglePower() }
         LauncherIcons.sync(app, store.theme)
         autoLocateByIpOnFirstLaunch()
+        // 本地还没有清单（首次安装）→ 后台拉一次；有清单就直接用，不打扰
+        if (!GlobalCatalog.isLoaded) {
+            viewModelScope.launch {
+                runCatching { GlobalCatalog.refresh(application) }
+                refresh()
+            }
+        }
     }
 
     // ============================================================ 列表构建
@@ -180,29 +191,46 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 参与「全部」页搜索、收藏、最近播放，但标记 world=true，不进本地页 / 体检 / 通知队列。
      * 目录未就绪时返回空列表。
      */
+    /**
+     * RoamDial 目录 → 频道簿电台（唯一数据源）。
+     *
+     * 现在不再内置任何电台，国内外全部来自这个目录：
+     *  - 中国台（cc=CN）：标记为「国内」，进入「首页」与「中国」页、参与体检；
+     *  - 其他国家的台：标记 world=true，只在「全球」页与搜索结果里出现。
+     * 链接在第一次播放时获取并存本地（名称清单里没有地址）。
+     */
     private fun globalAsStations(): List<Station> {
         if (!GlobalCatalog.isLoaded) return emptyList()
         val out = ArrayList<Station>(GlobalCatalog.size)
         for (r in GlobalCatalog.all()) {
+            val isCn = r.cc.equals("CN", ignoreCase = true)
             val cat = GlobalFmt.catOf(r.genre, emptyList())
+            // 中国台：**优先用 RoamDial 自带的经纬度**定位省份（4.4 万台 100% 有坐标），
+            // 坐标缺失才退回英文州名 / 台名猜测；都识别不出归入「央广」
+            val provId = if (isCn) {
+                CnGeo.provFor(r.latDeg, r.lonDeg, r.state, r.name).ifBlank { "cn" }
+            } else {
+                r.cc.lowercase(Locale.US)
+            }
             // 名称清单没有链接；只有播放过、链接已存本地的台才带上 url
             val cached = StreamStore.get(application, "rd:" + r.id)
             out.add(
                 Station(
                     id = "g-rd-" + r.id,
                     name = r.name,
-                    prov = r.cc.lowercase(Locale.US),
+                    prov = provId,
                     city = r.state,
                     cat = cat,
                     url = cached?.url.orEmpty(),
                     alts = cached?.alts.orEmpty(),
                     src = "roamdial",
                     freq = "",
-                    builtin = false,
+                    // 国内台当成「本地台」对待：进首页/中国页、可体检
+                    builtin = isCn,
                     custom = false,
                     edited = false,
                     verified = false,
-                    world = true,
+                    world = !isCn,
                 )
             )
         }
@@ -214,6 +242,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun refresh() {
+        // 内置库已清空，这里恒为空；保留代码路径便于将来恢复内置兜底
         val builtin = db.stations.map { s ->
             val ov = store.overrides[s.id]
             if (ov == null) s else s.copy(
@@ -229,9 +258,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         val custom = store.custom.map { it.copy(builtin = false, custom = true, edited = false) }
-        // 全球目录并入频道簿：全量快照就绪后，4 万多个全球台也成为可搜索、可收藏的一等公民
-        val world = globalAsStations()
-        val all = builtin + custom + world
+        // 唯一数据源：RoamDial 目录。中国台 world=false（进首页/中国页），其余 world=true（只在全球页）
+        val rd = globalAsStations().map { s ->
+            val ov = store.overrides[s.id]
+            if (ov == null) s else s.copy(
+                url = ov.url?.takeIf { it.isNotBlank() } ?: s.url,
+                alts = ov.alts?.takeIf { it.isNotEmpty() } ?: s.alts,
+                name = ov.name?.takeIf { it.isNotBlank() } ?: s.name,
+                cat = ov.cat?.takeIf { it.isNotBlank() } ?: s.cat,
+                freq = ov.freq ?: s.freq,
+                edited = !ov.synced,
+                syncAt = ov.syncAt ?: 0L,
+                syncFrom = ov.syncFrom.orEmpty(),
+            )
+        }
+        val all = rd + custom
         val hidden = store.hidden.toSet()
         val deleted = store.deleted.toSet()
         val visible = all.filter { it.id !in hidden && it.id !in deleted }
@@ -1222,39 +1263,120 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 自动为失效电台换用可用的备用源 */
+    /**
+     * 失效电台「自动换源」：**先从网上重新拉地址**，再回退到本地候选。
+     *
+     * 顺序（每台）：
+     *   1) 主源 RoamDial 按台名查最新流地址（这是关键：广播机构换 CDN 后，
+     *      本地存的老地址、内置备用地址往往一起失效，只在本地轮换没有意义）
+     *   2) 联网拿到的地址逐个探测，第一个能通的就用它写回本地
+     *   3) 联网拿不到 / 都不通 → 再试本地已有候选（内置备用源 + 已缓存的链接）
+     *   4) 全都不行 → 标记为仍未修复，提示手动填写
+     */
     fun autoFixDead() {
         val list = _ui.value.all.filter { it.id in store.dead && it.id !in store.deleted }
         if (list.isEmpty()) {
             messages.tryEmit("当前没有失效电台")
             return
         }
+        if (_ui.value.sync.running) {
+            messages.tryEmit("正在更新中，请稍候再试")
+            return
+        }
+        _ui.update {
+            it.copy(
+                sync = it.sync.copy(running = true, done = 0, total = list.size, updated = 0, current = ""),
+                global = it.global.copy(catalogLoading = false),
+            )
+        }
         viewModelScope.launch {
             var fixed = 0
-            for (st in list) {
-                val tried = LinkedHashSet<String>()
-                st.candidates.forEach { tried.add(it) }
-                st.alts.forEach { tried.add(it) }
-                // 优先尝试内置备用源（若当前 url 已是覆盖后的地址，则从剩余候选中找）
-                var ok: String? = null
-                for (u in tried) {
-                    if (u == st.url && st.edited) continue
-                    val r = LinkProbe.check(u, 7000)
-                    if (r.ok) {
-                        ok = u
-                        break
+            var online = 0
+            for ((idx, st) in list.withIndex()) {
+                _ui.update {
+                    it.copy(sync = it.sync.copy(done = idx, current = st.name, updated = fixed))
+                }
+                var okUrl: String? = null
+                var rest: List<String> = emptyList()
+
+                // ---- 1) 先联网拉最新地址 ----
+                val fetched = fetchFreshUrls(st)
+                if (fetched.isNotEmpty()) {
+                    for (u in fetched) {
+                        val r = runCatching { LinkProbe.check(u, 7000) }.getOrNull()
+                        if (r != null && r.ok) {
+                            okUrl = u
+                            rest = fetched.filter { it != u }
+                            online++
+                            break
+                        }
+                    }
+                    // 联网拿到了但暂时都探测不通：仍优先采用联网结果（比本地旧地址更新）
+                    if (okUrl == null) {
+                        okUrl = fetched.first()
+                        rest = fetched.drop(1)
+                        online++
                     }
                 }
-                if (ok != null) {
-                    applyReconfiguredUrl(st, ok, tried.filter { it != ok }.toList())
+
+                // ---- 2) 回退：本地候选 ----
+                if (okUrl == null) {
+                    val local = LinkedHashSet<String>()
+                    st.candidates.forEach { local.add(it) }
+                    st.alts.forEach { local.add(it) }
+                    StreamStore.get(application, "cn:" + st.id)?.let {
+                        local.add(it.url)
+                        local.addAll(it.alts)
+                    }
+                    for (u in local) {
+                        if (u == st.url && st.edited) continue
+                        val r = runCatching { LinkProbe.check(u, 7000) }.getOrNull()
+                        if (r != null && r.ok) {
+                            okUrl = u
+                            rest = local.filter { it != u }
+                            break
+                        }
+                    }
+                }
+
+                if (okUrl != null) {
+                    applyReconfiguredUrl(st, okUrl, rest.take(3))
+                    // 顺带把新地址写进本地链接库，之后播放直接用
+                    runCatching { StreamStore.put(application, "cn:" + st.id, okUrl, rest.take(3)) }
                     store.dead.remove(st.id)
                     store.hidden.remove(st.id)
+                    store.deadIgnored.remove(st.id)
                     fixed++
+                    _ui.update { it.copy(sync = it.sync.copy(updated = fixed)) }
                 }
             }
             store.save()
             refresh()
-            messages.tryEmit(if (fixed > 0) "已为 $fixed 个失效电台换用可用线路" else "备用线路也不可用，请手动填写新地址")
+            _ui.update { it.copy(sync = it.sync.copy(running = false, current = "", lastAt = System.currentTimeMillis(), lastUpdated = fixed)) }
+            messages.tryEmit(
+                when {
+                    fixed == 0 -> "联网也没取到可用地址，请手动填写（${list.size} 台全部失败）"
+                    else -> "已修复 $fixed/${list.size} 个失效电台，其中 $online 台的地址是从网上的新拉取的"
+                }
+            )
         }
+    }
+
+    /** 失效电台取新地址：优先 RoamDial 目录 id，其次按台名搜索 */
+    private suspend fun fetchFreshUrls(st: Station): List<String> {
+        // 全球台（g-rd-<id>）：按目录 id 直接取
+        if (st.id.startsWith("g-rd-")) {
+            val row = GlobalCatalog.byId(st.id.removePrefix("g-rd-"))
+            if (row != null) {
+                return runCatching { StreamStore.resolve(application, GlobalCatalog.toStation(row)) }
+                    .getOrNull().orEmpty()
+            }
+        }
+        // 内置 / 自定义台：按台名去 RoamDial 查
+        return runCatching {
+            val e = StreamStore.resolveLegacy(application, "dead:" + st.id + ":" + System.currentTimeMillis(), st)
+            if (e == null) emptyList() else (listOf(e.url) + e.alts)
+        }.getOrNull().orEmpty()
     }
 
     // ============================================================ 全球电台（RoamDial + Radio Browser + GeoNames）
