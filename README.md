@@ -6,12 +6,14 @@
 - **应用图标随主题切换**：四个 `activity-alias` 各配一套自适应图标与圆形图标，切换主题时热切换桌面图标
 - **四套通知中心常驻播放控制台**：每个主题一套紧凑双行 RemoteViews 布局与配色（波段/状态/地区 + 大频率/台名 + 上一个/播放暂停/下一个）；无频点台自动隐藏数字并放大台名
 - **真实音频频谱**：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
+- **车机模式（横屏大屏）**：屏幕宽 ≥ 600dp 且横屏自动进入；四套主题、六个页面，结构对齐手机端（首页=播放页，底栏整条播放控制，音量按钮弹滑条）
+- **蓝牙同步**：管理 → 蓝牙同步，两台设备通过蓝牙 RFCOMM 直传备份 JSON（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路等全部设置）
 - **频率可信且可自设**：只展示数据源真实标注的 FM/AM 频点（无频点不显示任何数字）；用户可为任意电台手动设置/清除频点
 - **全球电台**：接入 RoamDial（Radio Browser 快照 + 真实探测 + ICY 曲目）、Radio Browser 多镜像与 GeoNames 离线地理库 —— 4 万+ 可播电台、200+ 国家/地区，支持搜索 / 分类 / 国家筛选 / 随机调台 / 一键加入频道簿
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.5.0
+- minSdk 24 / targetSdk 35 / versionName 1.9.0
 
 ---
 
@@ -26,6 +28,8 @@
 | <img src="screenshots/03-custom.jpg" width="280" alt="自定义电台：添加自定义电台弹层（名称/流地址/备用地址/分类/地区/频率）"> | <img src="screenshots/04-manage.jpg" width="280" alt="管理页：电台体检测试、失效/隐藏/回收站、睡眠定时、备份与恢复"> |
 
 > 其余三套主题（柔光玻璃 / 潮纸签名 / 光环调频）的渲染预览见 `previews/`。
+>
+> 车机模式四主题 × 六屏的设计稿与动效 GIF 见 `docs/carui/`（总览 `overview.png`，动效 `anim_ink.gif` / `anim_halo.gif`）。
 
 ---
 
@@ -96,11 +100,26 @@
 - 通过 Media3 `AudioProcessor` 旁路读取解码后的 PCM（不改动声音），1024 点 FFT 计算 16 个对数频段，带自动增益与平滑下落；暂停/停止时自动淡出归零。
 - Hero 实时波形、播放中的均衡条、首页「本地电台」横向大卡片的频谱条全部由真实声音驱动。
 
-### 7. 其它
+### 7. 车机模式（横屏大屏 UI）
+- **自动进入**：`screenWidthDp >= 600` 且横屏（车机 / 平板大屏）时切换到车机界面；竖屏仍是手机界面（已移除竖屏锁定）。
+- **四套主题全适配**：墨夜 / 柔光玻璃 / 潮纸 / 光环。不只是换色——圆角（20 / 26 / 14 / 20）、描边（半透明 / 白色高光 / 2px 纯黑）、投影（无 / 柔影 / 4px 硬偏移 / 光晕）、播放键形态（实色 / 三段渐变 / 蓝底硬投影 / 四色渐变）都按主题走。
+- **对齐手机端**：频谱用手机端 `LiveWave` 同款（34 根、横向渐变、居中对称，不做平滑）；电台卡片直接用手机端 `StationCardsRow`；管理页直接用 `ManagePage`；全球页直接用 `GlobalPage`（保留虚拟化 + 骨架屏）。
+- **自适配屏幕比例**：按 960×540 设计基准缩放密度，长屏 / 宽屏都铺满、无黑边。
+- **首页 = 播放页**：左：台名 + 频谱（幅度为原设计的 2/3，居中）；右：本地电台方块卡片 + 「最近收听 / 收藏」可切换的方块卡片；底：整条播放控制（上一台 / 播放暂停 / 下一台、收藏、睡眠定时、音量按钮弹滑条、状态文字）。
+- **其它五页**：中国（搜索 + 省份 + 分类 + 列表，虚拟化 + 底部骨架屏 + 滚到底自动加载）、全球（复用手机端）、收藏、自定义、管理（复用手机端）。
+- **返回键**：车机内非首页时回首页。
+
+### 8. 蓝牙同步（设备间直传）
+- 路径：「管理 → 蓝牙同步」。
+- 流程：接收方点「等待接收」（开 RFCOMM ServerSocket）→ 发送方在已配对设备里点「发送」→ 接收方自动 `importJson` 并提示。
+- 协议：4 字节大端长度 + UTF-8 JSON；需要两台设备先在系统蓝牙里配对；权限 `BLUETOOTH_CONNECT`（Android 12+）。
+- 传输内容：与「导出备份」一致（收藏 / 预设 / 隐藏删除 / 自定义电台 / 线路覆盖 / 失效记录 / 主题 / 首页芯片等）。
+
+### 9. 其它
 - **常驻通知控制台**：`MediaSessionService` + 自定义 `MediaNotification.Provider`，四套主题各一套 RemoteViews 布局；显示频率 / 波段 / 电台名 / 当前状态 + 上一个 / 播放暂停 / 下一个；应用退到后台时也能切台（VM 在场走完整逻辑，VM 被销毁时用持久化的本地队列兜底）。
-- **睡眠定时**（15/30/60/90 分钟，最后 15 秒渐隐）、最近播放（20 条）、收藏。
+- **睡眠定时**（15/30/60/90 分钟，最后 15 秒渐隐）、最近播放（20 条）、收藏；「收藏」页只展示收藏，不再混历史记录。
 - **备份**：JSON 导出（剪贴板）/ 粘贴导入 / 恢复初始电台库。
-- **关于作者**：「管理」页底部卡片显示作者 Nya、QQ 2512246855 与当前版本号（v1.4.0），可一键复制 QQ。
+- **关于作者**：「管理」页底部卡片显示作者 Nya、QQ 2512246855 与当前版本号（v1.9.0），可一键复制 QQ。
 - 后台播放细节：LoadControl 缓冲调优、HTTP 超时、跨协议重定向、音频焦点、拔出耳机暂停、熄屏待机（WakeMode）。
 
 ---
@@ -114,6 +133,8 @@ WangLuoDianTai/
 │  ├─ theme/Theme.kt               # AppTheme 令牌 + 4 套 AppTheme（颜色/圆角/阴影/描边/胶囊/导航/弹层）
 │  ├─ theme/LauncherIcons.kt       # 主题图标切换（activity-alias 启停）
 │  ├─ data/Models.kt …             # 电台模型、内置库解析、本地持久化（新增 theme 字段）
+│  ├─ data/CnGeo.kt                # 国内归属：台名匹配地区表 → 省份/地级市；state 字段映射
+│  ├─ data/BluetoothSync.kt        # 蓝牙同步：RFCOMM 发送/接收备份 JSON
 │  ├─ data/StationFormat.kt        # 频率/波段/副标题格式化（UI、通知、队列共用）
 │  ├─ data/GlobalModels.kt         # 全球电台模型 / 分类映射 / 国旗与时延展示
 │  ├─ data/GlobalApi.kt            # RoamDial + Radio Browser 多镜像 + 合并去重 + 解析可播线路
@@ -131,6 +152,7 @@ WangLuoDianTai/
 │     ├─ HeroPlayer.kt             # 四套主题 Hero 播放器（INK/GLASS/SIGNAL/HALO）
 │     ├─ Screens.kt                # 首页/全部/收藏/自定义/管理页、主题选择卡、五套底部导航
 │     ├─ GlobalPage.kt             # 「全球」页：搜索/分类/国家选择/随机调台/加入频道簿
+│     ├─ CarMode.kt                # 车机模式：首页(播放页)/中国/全球/收藏/自定义/管理
 │     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
 ├─ app/src/main/java/com/chunlei/radio/
 │  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动）
@@ -143,6 +165,8 @@ WangLuoDianTai/
 │  └─ values/ themes / colors / strings
 ├─ tools/
 │  ├─ build_dataset.py             # 合并开源电台清单 → assets/stations.json（--probe 实测）
+│  ├─ make_car_ui_v3.py            # 车机模式四主题六屏设计稿（Pillow 生成 PNG + 动效 GIF）
+│  ├─ _gen_areas.py                # 生成 assets/cn_areas.json（省/市/区县 3,356 条）
 │  ├─ build_world_geo.py           # GeoNames → assets/world_geo.json（国家/城市，离线）
 │  ├─ make_icons.py                # 四套主题图标（SDF 抗锯齿，纯标准库生成 PNG）
 │  ├─ gen_notif_res.py             # 生成通知控制台的 drawable / layout / 矢量图标
@@ -188,3 +212,5 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 7. `previews/` 下的预览图是 390dp 宽的 HTML 渲染稿；实机已按屏宽等比缩放还原，但系统字体与 Compose 渲染仍会有细微差异。
 8. 「全球」页依赖第三方公开接口：RoamDial（目录 / 探测 / ICY）、Radio Browser（多镜像，当前网络下 `fi1` 可达）、`ipwho.is`（海外定位）。任一不可达时页面会提示并自动降级到另一数据源；国内 719 台与本地播放不依赖这些接口。
 9. 全球电台的节目与流版权归各广播机构；App 只做直连播放，不转存、不转码、不代理。
+10. 蓝牙同步需要两台设备先在系统蓝牙里配对；车机/手机任一未配对时发送会失败并给出提示。
+11. 车机模式在横屏宽屏自动启用，手机横屏也会进入（退回竖屏即恢复手机界面）。
