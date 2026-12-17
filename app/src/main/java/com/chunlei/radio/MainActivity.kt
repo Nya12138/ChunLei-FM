@@ -196,22 +196,32 @@ fun AppRoot(vm: RadioViewModel) {
             LocalGroups(hasGeo = false)
         } else {
             val v = state.visible.filter { !it.world }
-            // 目录里的 city 是英文州名（如 Jiangsu Sheng），不能再按中文市名精确匹配：
-            //   「本市」= 台名里含本市名的（命中则用命中，否则退回本省全部）
-            //   「本省」= 该省全部
-            val provAll = v.filter { it.prov == g.prov }.sortedBy { it.name }
-            val cityList = if (g.city.isNotBlank()) {
-                val nameHit = provAll.filter { it.name.contains(g.city) }
-                nameHit.ifEmpty { provAll }
+            // 首页 = 「本市台」+「省台」，不把全省各市台都塞进来（其他地市台去「中国」页看）。
+            //  省台  = 台名含省名 / 「省」/「卫视」/「人民广播电台」
+            //  本市台 = city 字段就是本市（city 只在数据源 state 填了城市时才有值）
+            val provZh = provNameMap[g.prov] ?: ""
+            val provAll = v.filter { it.prov == g.prov }
+
+            val provStations = provAll.filter { st ->
+                (provZh.isNotBlank() && st.name.contains(provZh)) ||
+                    st.name.contains("省") || st.name.contains("卫视") ||
+                    st.name.contains("人民广播电台")
+            }
+            val cityStations = if (g.city.isNotBlank()) {
+                provAll.filter { st -> st.city == g.city || st.name.contains(g.city) }
             } else emptyList()
+
+            // 去重：既是省台又是本市台的不重复出现
+            val provIds = provStations.map { it.id }.toSet()
+            val cityOnly = cityStations.filter { it.id !in provIds }
             val national = v.filter { it.prov == "cn" }.sortedBy { it.name }
             LocalGroups(
                 hasGeo = true,
-                provName = provNameMap[g.prov] ?: "",
+                provName = provZh,
                 cityName = g.city,
                 srcLabel = vm.locSrcLabel(g.src),
-                city = cityList,
-                province = provAll,
+                city = cityOnly.sortedBy { it.name },
+                province = provStations.sortedBy { it.name },
                 national = national,
             )
         }

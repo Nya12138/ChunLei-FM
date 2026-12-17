@@ -124,7 +124,7 @@ data class UiState(
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private val application = app
-    private val db = RadioDb.load(app).also { CnGeo.init(it.provinces) }
+    private val db = RadioDb.load(app).also { CnGeo.init(app, it.provinces) }
     private val store = RadioStore(app)
     private val locator = GeoLocator(app, db)
     private val worldGeo: WorldGeo = run { WorldGeo.init(app); WorldGeo.get()!! }
@@ -205,12 +205,23 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         for (r in GlobalCatalog.all()) {
             val isCn = r.cc.equals("CN", ignoreCase = true)
             val cat = GlobalFmt.catOf(r.genre, emptyList())
-            // 中国台：**优先用 RoamDial 自带的经纬度**定位省份（4.4 万台 100% 有坐标），
-            // 坐标缺失才退回英文州名 / 台名猜测；都识别不出归入「央广」
+            // 中国台的归属规则（**只看数据源的 state 字段，不按坐标**）：
+            //   state 为空字符串 → 网站没标城市/州（全国性电台、或数据源没填） → 归入「央广与其它」
+            //   state 有值       → 用它映射到省份（Jiangsu Sheng → jiangsu）
+            // 为什么不用坐标：广播电台的坐标极不可靠（CNR-3 的坐标落在安徽境内，
+            // 但它是中央台；转播台/随机点很常见），按坐标会把央广台算成地方台。
             val provId = if (isCn) {
-                CnGeo.provFor(r.latDeg, r.lonDeg, r.state, r.name).ifBlank { "cn" }
+                if (r.state.isBlank()) "cn" else CnGeo.provOf(r.state, r.name).ifBlank { "cn" }
             } else {
                 r.cc.lowercase(Locale.US)
+            }
+            // 城市名：**只在 state 本身填了城市时才有城市**（state='Hefei' → 合肥）；
+            // state 只到省级（'Anhui Sheng'）时留空，绝不用坐标猜城市——
+            // 坐标会把铜陵的「义安电台」算成合肥。
+            val cityName = if (isCn) {
+                if (r.state.isBlank()) "" else CnGeo.cityOf(r.state)
+            } else {
+                r.state
             }
             // 名称清单没有链接；只有播放过、链接已存本地的台才带上 url
             val cached = StreamStore.get(application, "rd:" + r.id)
@@ -219,7 +230,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     id = "g-rd-" + r.id,
                     name = r.name,
                     prov = provId,
-                    city = r.state,
+                    city = cityName,
                     cat = cat,
                     url = cached?.url.orEmpty(),
                     alts = cached?.alts.orEmpty(),
