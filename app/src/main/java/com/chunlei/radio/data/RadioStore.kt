@@ -125,8 +125,10 @@ class RadioStore(context: Context) {
                 homeChips.clear()
                 for (i in 0 until hc.length()) {
                     val k = hc.optString(i)
-                    if (k.isNotBlank()) homeChips.add(k)
+                    // 已移除的选项（如「本市」）直接跳过，老配置升级后不再显示
+                    if (k.isNotBlank() && k !in HomeChips.removed) homeChips.add(k)
                 }
+                if (homeChips.isEmpty()) homeChips.addAll(HomeChips.defaultEnabled)
             }
 
             if (o.has("last") && !o.isNull("last")) last = o.getString("last")

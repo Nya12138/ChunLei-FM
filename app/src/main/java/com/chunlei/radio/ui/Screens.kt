@@ -321,8 +321,6 @@ fun HomePage(
     }
     val filtered = remember(full, chip, favList, recentList, state.all) {
         when {
-            chip == "city" -> groups.city
-            chip == "prov" -> groups.province
             chip == "cn" -> groups.national
             chip == "fav" -> favList
             chip == "recent" -> recentList
@@ -349,15 +347,9 @@ fun HomePage(
         item(key = "chips") {
             ChipScroller {
                 ThemedChip(theme, "全部本地", chip == "all", { onChip("all") })
-                // 用户自定义要显示哪些集合芯片（首页右上「编辑」可改）
+                // 用户自定义要显示哪些集合芯片（芯片条末尾「＋」可改）
                 state.homeChips.forEach { key ->
-                    if (key == "city" && !groups.hasGeo) return@forEach
-                    if (key == "prov" && !groups.hasGeo) return@forEach
-                    val label = when (key) {
-                        "city" -> groups.cityName.ifBlank { "本市" }
-                        else -> HomeChips.label(key)
-                    }
-                    ThemedChip(theme, label, chip == key, { onChip(key) })
+                    ThemedChip(theme, HomeChips.label(key), chip == key, { onChip(key) })
                 }
                 ThemedChip(theme, "＋", false, { onCustomizeChips() })
             }
@@ -369,13 +361,13 @@ fun HomePage(
                     chip == "fav" -> "我收藏的电台"
                     chip == "recent" -> "播放历史"
                     chip.startsWith("cat:") -> HomeChips.label(chip) + "电台"
-                    chip == "city" -> "${groups.cityName.ifBlank { "本市" }}电台"
-                    chip == "prov" -> "${groups.provName}省级电台"
                     else -> "本地电台"
                 }
                 SectionHeader(
                     theme, secTitle,
-                    sub = if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}" else "${filtered.size} 台",
+                    sub = if (chip == "fav" || chip == "recent") "${filtered.size} 台"
+                    else if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}"
+                    else "${filtered.size} 台",
                     action = "全部 →", onAction = onOpenAll,
                 )
             }
@@ -975,7 +967,7 @@ private data class NavItem(val key: String, val label: String, val glyph: GlyphK
 
 private val NAV_ITEMS = listOf(
     NavItem("local", "首页", GlyphKind.PIN),
-    NavItem("all", "全部", GlyphKind.GRID),
+    NavItem("all", "中国", GlyphKind.GRID),
     NavItem("global", "全球", GlyphKind.GLOBE),
     NavItem("fav", "收藏", GlyphKind.HEART),
     NavItem("custom", "自定义", GlyphKind.PLUS),

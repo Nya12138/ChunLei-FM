@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -46,6 +47,13 @@ import com.chunlei.radio.vm.RadioViewModel
 import com.chunlei.radio.vm.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 
 /**
  * 「全球电台」页：
@@ -90,8 +98,27 @@ fun GlobalPage(
         }
     }
 
+    // 流式加载：滚动到接近底部时自动追加下一批（虚拟化由 LazyColumn 负责，只渲染可见项）
+    val listState = rememberLazyListState()
+    LaunchedEffect(listState, g.stations.size, g.truncated, g.loading, g.loadingMore) {
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            // 剩余不到 8 项时预取，滑动不会等到触底才加载
+            info.totalItemsCount > 0 && lastVisible >= info.totalItemsCount - 8
+        }.collect { nearEnd ->
+            if (nearEnd && g.truncated && !g.loading && !g.loadingMore && g.stations.isNotEmpty()) {
+                vm.globalLoadMore()
+            }
+        }
+    }
+
     Box(modifier.fillMaxSize()) {
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp),
+        ) {
             item(key = "head") {
                 GlobalHeader(
                     theme = theme,
@@ -146,19 +173,20 @@ fun GlobalPage(
             }
 
             if (g.stations.isEmpty()) {
-                item(key = "state") {
-                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        if (g.loading || g.catalogLoading) {
-                            EmptyHintCard(
-                                theme,
-                                if (g.catalogLoading) "正在准备全量目录…" else "正在搜索全球电台…",
-                                if (g.catalogLoading) {
-                                    "首次使用会下载 RoamDial 全量快照（约 4.4 万台，含名称 / 流地址 / 国家 / 分类），之后从本地缓存秒开。"
-                                } else {
-                                    "正在查询主源 RoamDial，首次请求可能需要几秒。"
-                                },
+                if (g.loading || g.catalogLoading) {
+                    // 骨架屏：首屏检索时先铺 6 个占位行，比空白卡片更接近最终布局
+                    item(key = "state-hint") {
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                            Text(
+                                if (g.catalogLoading) "正在准备电台目录…" else "正在检索…",
+                                color = theme.muted, fontSize = 11.sp,
                             )
-                        } else {
+                        }
+                    }
+                    items(6) { GlobalRowSkeleton(theme) }
+                } else {
+                    item(key = "state") {
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                             EmptyHintCard(
                                 theme, "暂时没有结果",
                                 g.error.ifBlank { "换个关键词、分类或国家试试。" },
@@ -173,7 +201,11 @@ fun GlobalPage(
                     }
                 }
             } else {
-                itemsIndexed(g.stations, key = { i, gs -> gs.source + ":" + gs.id + "#" + i }) { _, gs ->
+                itemsIndexed(
+                    g.stations,
+                    // key 只用台标识，不能带索引：追加新一批时索引会变，带着索引会导致整列表重组
+                    key = { _, gs -> gs.source + ":" + gs.id },
+                ) { _, gs ->
                     val myId = "g-${gs.source}-${gs.id}"
                     val isCur = state.current?.id == myId
                     val playing = isCur && (state.playback == Playback.PLAYING || state.playback == Playback.LOADING)
@@ -188,18 +220,28 @@ fun GlobalPage(
                         onSave = { vm.saveGlobalStation(gs, true) },
                     )
                 }
+                // 骨架屏：追加下一批的位置先放 3 个占位行
+                if (g.truncated && (g.loadingMore || g.stations.size < 10)) {
+                    items(3) { GlobalRowSkeleton(theme) }
+                }
             }
 
             item(key = "foot") {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     if (g.truncated) {
-                        // 命中台数超过一屏能渲染的量：给「继续加载」，而不是默默截断
-                        ThemedButton(
-                            theme,
-                            "继续加载（已显示 ${g.stations.size} 台）",
-                            Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.PLUS,
-                            height = 44.dp, onClick = { vm.globalLoadMore() },
-                        )
+                        // 已改成滑动自动加载；这里只作兜底提示（网络/数据异常时也能手动触发）
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                "继续下滑自动加载更多 · 已显示 ${g.stations.size} / ${g.hitTotal.coerceAtLeast(g.stations.size)} 台",
+                                color = theme.muted, fontSize = 11.sp,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            ThemedButton(
+                                theme, "手动加载下一批", Modifier.fillMaxWidth(), BtnTone.SECONDARY,
+                                icon = GlyphKind.PLUS, height = 42.dp, onClick = { vm.globalLoadMore() },
+                            )
+                        }
                     } else {
                         Text(
                             "已显示全部 ${g.stations.size} 台。" +
@@ -342,6 +384,48 @@ private fun GlobalHeader(
                 Text("ICY 实时曲目：${g.nowTitle}", color = theme.ink, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+    }
+}
+
+/**
+ * 骨架屏占位行：与 GlobalRow 同高（约 62dp），带呼吸动画。
+ * 用于「首屏正在检索」与「滑到底部追加下一批」两种场景，避免白屏跳动。
+ */
+@Composable
+private fun GlobalRowSkeleton(theme: AppTheme) {
+    val transition = rememberInfiniteTransition(label = "skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.75f,
+        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
+        label = "alpha",
+    )
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 3.dp)
+            .cardSurface(theme, bg = theme.cardBg)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // 封面方块
+        Box(
+            Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(theme.muted.copy(alpha = alpha * 0.35f))
+        )
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // 台名
+            Box(
+                Modifier.fillMaxWidth(0.62f).height(12.dp).clip(RoundedCornerShape(4.dp))
+                    .background(theme.ink.copy(alpha = alpha * 0.22f))
+            )
+            // 国家 / 分类
+            Box(
+                Modifier.fillMaxWidth(0.4f).height(9.dp).clip(RoundedCornerShape(4.dp))
+                    .background(theme.muted.copy(alpha = alpha * 0.28f))
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        // 右侧操作圆点
+        Box(Modifier.size(22.dp).clip(CircleShape).background(theme.muted.copy(alpha = alpha * 0.25f)))
     }
 }
 

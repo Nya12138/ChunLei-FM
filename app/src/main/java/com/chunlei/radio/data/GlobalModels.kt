@@ -78,6 +78,10 @@ data class GlobalState(
     val truncated: Boolean = false,
     /** 播放时的链接来源提示（本地已存 / 首次获取中） */
     val playbackHint: String = "",
+    /** 正在追加下一批（骨架屏） */
+    val loadingMore: Boolean = false,
+    /** 当前条件下命中的总台数（用于「已显示 x / 共 y」） */
+    val hitTotal: Int = 0,
 )
 
 data class GlobalSearchResult(

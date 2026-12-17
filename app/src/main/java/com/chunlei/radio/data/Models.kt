@@ -84,11 +84,9 @@ data class SavedUi(
 object HomeChips {
     /** 固定集合外的可选分类 */
     val optional: List<Pair<String, String>> = linkedMapOf(
-        "city" to "本市",
-        "prov" to "本省",
-        "cn" to "央广",
         "fav" to "收藏",
         "recent" to "历史",
+        "cn" to "央广",
         "cat:news" to "新闻",
         "cat:traffic" to "交通",
         "cat:music" to "音乐",
@@ -103,8 +101,11 @@ object HomeChips {
         "cat:other" to "其他",
     ).toList()
 
-    /** 默认显示：本地 + 本市 + 本省 + 央广 + 新闻 + 交通 + 音乐 + 收藏 */
-    val defaultEnabled: List<String> = listOf("city", "prov", "cn", "fav", "recent", "cat:news", "cat:traffic", "cat:music")
+    /** 默认显示：本地后紧跟收藏、历史，然后央广与常用分类（不含「本市」） */
+    val defaultEnabled: List<String> = listOf("fav", "recent", "cn", "cat:news", "cat:traffic", "cat:music")
+
+    /** 是否已被移除的旧选项（「本市」不再提供，老配置里要被过滤掉） */
+    val removed: Set<String> = setOf("city")
 
     fun label(key: String): String = when (key) {
         "all" -> "全部本地"

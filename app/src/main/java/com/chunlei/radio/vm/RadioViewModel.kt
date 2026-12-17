@@ -62,6 +62,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.util.Locale
 
 enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
@@ -428,13 +429,60 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             cands = st.candidates
         }
+        // 没有内置流地址（全球目录里的台、或内置库缺地址的台）：
+        // 不能直接报错，先自动去取一次流地址再播
         if (cands.isEmpty()) {
-            _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "未配置有效的流地址") }
+            fetchStreamThenPlay(st)
             return
         }
         candIdx = 0
         playRun++
         playCandidate(0)
+    }
+
+    /**
+     * 点击时没有流地址 → 自动获取后播放。
+     *  - 全球目录的台（id = g-rd-xxx）：按目录 id 走 /api/stations/{id}，取到存本地
+     *  - 内置库缺地址的台：按台名去 RoamDial 查一次
+     */
+    private fun fetchStreamThenPlay(st: Station) {
+        val run = ++playRun
+        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取流地址…") }
+        viewModelScope.launch {
+            val urls: List<String> = runCatching {
+                when {
+                    st.id.startsWith("g-rd-") -> {
+                        val cid = st.id.removePrefix("g-rd-")
+                        val row = GlobalCatalog.byId(cid)
+                        if (row != null) {
+                            StreamStore.resolve(application, GlobalCatalog.toStation(row))
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    st.id.startsWith("g-") -> emptyList()
+                    else -> {
+                        val key = "cn:" + st.id
+                        val e = StreamStore.resolveLegacy(application, key, st)
+                        if (e == null) emptyList() else listOf(e.url) + e.alts
+                    }
+                }
+            }.getOrNull().orEmpty()
+
+            if (run != playRun) return@launch
+            val list = (urls + st.candidates).map { it.trim() }
+                .filter { it.startsWith("http://") || it.startsWith("https://") }
+                .distinct()
+                .take(4)
+            if (list.isEmpty()) {
+                _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "该台暂时取不到可用流地址") }
+                messages.tryEmit("「${st.name}」暂时取不到可用流地址")
+                return@launch
+            }
+            cands = list
+            candIdx = 0
+            playCandidate(0)
+        }
     }
 
     /** 后台为国内台取一次链接并存本地（不阻塞起播；失败就用内置地址） */
@@ -1286,9 +1334,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 搜索全球电台：同时查 RoamDial（探测目录）与 Radio Browser（多镜像），按 台名+国家 去重合并 */
     private companion object {
-        /** 首屏条数 / 每次「继续加载」的增量 */
-        const val PAGE_FIRST = 120
-        const val PAGE_STEP = 120
+        /** 首屏条数 / 每次自动加载的增量（流式加载） */
+        const val PAGE_FIRST = 60
+        const val PAGE_STEP = 60
+        /** 单次检索最多保留的命中数（避免 4 万条全进内存） */
+        const val CATALOG_HIT_CAP = 5000
     }
 
     /** 当前结果在主源全量目录里的完整命中数（用于分页） */
@@ -1304,7 +1354,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (seq != globalSeq) return@onSuccess
                 // 主源全量目录命中：本地分页，先把前 PAGE_FIRST 台给界面
                 val fromCatalog = GlobalCatalog.isLoaded && r.note.startsWith("主源 RoamDial 全量目录")
-                catalogHits = if (fromCatalog) GlobalCatalog.search(query, genre, country, city, limit = 5000) else emptyList()
+                catalogHits = if (fromCatalog) GlobalCatalog.search(query, genre, country, city, limit = CATALOG_HIT_CAP) else emptyList()
                 val first = if (fromCatalog) catalogHits.take(PAGE_FIRST) else r.stations
                 val truncated = fromCatalog && catalogHits.size > first.size
                 _ui.update { st ->
@@ -1316,6 +1366,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                                 "主源 RoamDial 全量目录 ${GlobalCatalog.size} 台 · 命中 ${catalogHits.size} 台"
                             } else r.note,
                             truncated = truncated,
+                            hitTotal = if (fromCatalog) catalogHits.size else r.stations.size,
                             catalogReady = GlobalCatalog.isLoaded,
                             catalogSize = GlobalCatalog.size,
                             error = if (first.isEmpty()) "没有找到匹配的电台，换个关键词或筛选条件试试" else "",
@@ -1339,14 +1390,33 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 「继续加载」：从全量目录的命中结果里再取一批 */
+    /**
+     * 流式加载下一批（滚动到接近底部时自动触发）。
+     * 只追加一页，避免一次性把几千条塞进列表导致卡顿。
+     */
     fun globalLoadMore() {
         val cur = _ui.value.global
+        if (cur.loadingMore || cur.loading) return
         if (cur.stations.size >= catalogHits.size) {
-            _ui.update { it.copy(global = it.global.copy(truncated = false)) }
+            if (cur.truncated) _ui.update { it.copy(global = it.global.copy(truncated = false)) }
             return
         }
-        val next = catalogHits.take(cur.stations.size + PAGE_STEP)
-        _ui.update { it.copy(global = it.global.copy(stations = next, truncated = next.size < catalogHits.size)) }
+        _ui.update { it.copy(global = it.global.copy(loadingMore = true)) }
+        viewModelScope.launch {
+            // 让骨架屏能显示出来（本地检索本身很快）
+            yield()
+            val nextSize = (cur.stations.size + PAGE_STEP).coerceAtMost(catalogHits.size)
+            val next = catalogHits.subList(0, nextSize)
+            _ui.update {
+                it.copy(
+                    global = it.global.copy(
+                        stations = next,
+                        loadingMore = false,
+                        truncated = nextSize < catalogHits.size,
+                    )
+                )
+            }
+        }
     }
 
     /**
