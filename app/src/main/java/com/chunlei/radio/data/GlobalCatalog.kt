@@ -45,7 +45,7 @@ object GlobalCatalog {
         val hasGeo: Boolean get() = lat != 0 || lon != 0
     }
 
-    private const val CACHE_VERSION = 2
+    private const val CACHE_VERSION = 3
     private const val MAX_ROWS = 60_000
 
     @Volatile
@@ -103,8 +103,8 @@ object GlobalCatalog {
 
     /** 更新电台清单（只取名称，不取流链接）。返回台数。 */
     suspend fun refresh(ctx: Context): Int = withContext(Dispatchers.IO) {
-        val core = JSONObject(Net.get("https://roamdial.com/api/globe?part=core&r=cn", 10000, 90000))
-        val rest = JSONObject(Net.get("https://roamdial.com/api/globe?part=rest&r=cn", 10000, 90000))
+        val core = JSONObject(Net.get("https://roamdial.com/api/globe?part=core", 10000, 90000))
+        val rest = JSONObject(Net.get("https://roamdial.com/api/globe?part=rest", 10000, 90000))
         val ids = rest.optJSONArray("id") ?: JSONArray()
         val names = rest.optJSONArray("name") ?: JSONArray()
         val tagsA = rest.optJSONArray("tags") ?: JSONArray()
