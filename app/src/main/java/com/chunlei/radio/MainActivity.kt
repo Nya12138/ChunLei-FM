@@ -393,7 +393,7 @@ fun AppRoot(vm: RadioViewModel) {
                     .pointerInput(Unit) { detectTapGestures { sheet = null } }
             )
             Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().navigationBarsPadding()
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().navigationBarsPadding().statusBarsPadding()
                     .pointerInput(Unit) { detectTapGestures { } }
             ) {
                 when (val s = sheet) {

@@ -687,6 +687,7 @@ fun BluetoothSyncSheet(
     DisposableEffect(Unit) { onDispose { BluetoothSync.stopReceive() } }
 
     SheetFrame(theme, "蓝牙同步", onDismiss) {
+        Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
         Text(
             "把本机的电台库与设置（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路）通过蓝牙直传给另一台设备。两台设备需先在系统蓝牙里配对。",
             color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
@@ -768,5 +769,6 @@ fun BluetoothSyncSheet(
             }
         }
         Spacer(Modifier.height(4.dp))
-    }
+            }
+}
 }
