@@ -1,5 +1,17 @@
 package com.chunlei.radio.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import com.chunlei.radio.data.BluetoothSync
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -642,5 +654,119 @@ fun ConfirmSheet(
             ThemedButton(theme, "取消", Modifier.weight(1f), BtnTone.SECONDARY, onClick = onDismiss)
             ThemedButton(theme, confirmText, Modifier.weight(1f), if (danger) BtnTone.DANGER else BtnTone.PRIMARY, onClick = { onConfirm(); onDismiss() })
         }
+    }
+}
+
+
+@Composable
+fun BluetoothSyncSheet(
+    theme: AppTheme,
+    vm: RadioViewModel,
+    onDismiss: () -> Unit,
+    onToast: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var devices by remember { mutableStateOf(listOf<android.bluetooth.BluetoothDevice>()) }
+    var status by remember { mutableStateOf("") }
+    var receiving by remember { mutableStateOf(false) }
+
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        devices = BluetoothSync.bonded()
+        if (devices.isEmpty()) status = "没有已配对设备，请先在系统蓝牙设置里配对"
+    }
+
+    LaunchedEffect(Unit) {
+        val need = Build.VERSION.SDK_INT >= 31 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
+        if (need) launcher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT))
+        else {
+            devices = BluetoothSync.bonded()
+            if (devices.isEmpty()) status = "没有已配对设备，请先在系统蓝牙设置里配对"
+        }
+    }
+    DisposableEffect(Unit) { onDispose { BluetoothSync.stopReceive() } }
+
+    SheetFrame(theme, "蓝牙同步", onDismiss) {
+        Text(
+            "把本机的电台库与设置（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路）通过蓝牙直传给另一台设备。两台设备需先在系统蓝牙里配对。",
+            color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
+        )
+        Spacer(Modifier.height(10.dp))
+        ThemedButton(
+            theme,
+            if (receiving) "停止等待" else "等待接收",
+            Modifier.fillMaxWidth(),
+            if (receiving) BtnTone.DANGER else BtnTone.PRIMARY,
+            onClick = {
+                if (receiving) {
+                    BluetoothSync.stopReceive()
+                    receiving = false
+                    status = "已停止等待"
+                } else {
+                    receiving = true
+                    status = "正在等待对方发送…"
+                    BluetoothSync.startReceive(
+                        onPayload = { text ->
+                            Handler(Looper.getMainLooper()).post {
+                                val ok = vm.importJson(text)
+                                receiving = false
+                                status = if (ok) "已接收并导入（${text.length / 1024}KB）" else "接收到的数据无法解析"
+                                if (ok) onToast("蓝牙同步完成")
+                            }
+                        },
+                        onError = { err ->
+                            Handler(Looper.getMainLooper()).post {
+                                receiving = false
+                                status = err
+                            }
+                        },
+                    )
+                }
+            },
+        )
+        if (status.isNotBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Text(status, color = theme.sheetMuted, fontSize = 11.sp)
+        }
+        Spacer(Modifier.height(12.dp))
+        Text("发送到已配对设备", color = theme.sheetInk, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        if (devices.isEmpty()) {
+            Text("没有已配对设备", color = theme.sheetMuted, fontSize = 12.sp)
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                devices.forEach { d ->
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .cardSurface(theme, shape = RoundedCornerShape(12.dp), bg = theme.sheetCard, corner = 12.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                BluetoothSync.deviceName(d), color = theme.sheetInk, fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(d.address ?: "", color = theme.sheetMuted, fontSize = 10.sp)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        ThemedButton(
+                            theme, "发送", Modifier.width(76.dp), BtnTone.PRIMARY,
+                            onClick = {
+                                status = "正在发送到 ${BluetoothSync.deviceName(d)}…"
+                                val payload = vm.exportJson()
+                                BluetoothSync.send(d, payload) { ok, msg ->
+                                    Handler(Looper.getMainLooper()).post {
+                                        status = msg
+                                        if (ok) onToast("已发送到 ${BluetoothSync.deviceName(d)}")
+                                    }
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(4.dp))
     }
 }

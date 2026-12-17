@@ -63,6 +63,7 @@ import com.chunlei.radio.theme.LocalAppTheme
 import com.chunlei.radio.ui.ActionSheet
 import com.chunlei.radio.ui.AllPage
 import com.chunlei.radio.ui.AppBackground
+import com.chunlei.radio.ui.BluetoothSyncSheet
 import com.chunlei.radio.ui.BottomNav
 import com.chunlei.radio.ui.CarModeRoot
 import com.chunlei.radio.ui.ConfirmSheet
@@ -127,6 +128,7 @@ private sealed interface Sheet {
     data object Import : Sheet
     data object ImportM3u : Sheet
     data object ResetConfirm : Sheet
+    data object Bluetooth : Sheet
 }
 
 @Composable
@@ -301,10 +303,15 @@ fun AppRoot(vm: RadioViewModel) {
                 onBackup = { sheet = Sheet.Export },
                 onRestoreBackup = { sheet = Sheet.Import },
                 onResetLib = { sheet = Sheet.ResetConfirm },
+                onBluetooth = { sheet = Sheet.Bluetooth },
                 onAddCustom = { sheet = Sheet.Editor(null) },
                 onImportM3u = { sheet = Sheet.ImportM3u },
                 onLocate = onLocate,
                 onPickProvince = { prov -> vm.setGeoManual(prov) },
+                onCopyQq = {
+                    clipboard.setText(AnnotatedString("2512246855"))
+                    toast = "已复制作者 QQ：2512246855"
+                },
             )
         } else {
         AppBackground(theme, Modifier.fillMaxSize()) {
@@ -359,6 +366,7 @@ fun AppRoot(vm: RadioViewModel) {
                             onBackup = { sheet = Sheet.Export },
                             onRestoreBackup = { sheet = Sheet.Import },
                             onResetLib = { sheet = Sheet.ResetConfirm },
+                            onBluetooth = { sheet = Sheet.Bluetooth },
                             onCopyQq = {
                                 clipboard.setText(AnnotatedString("2512246855"))
                                 toast = "已复制作者 QQ：2512246855"
@@ -406,6 +414,7 @@ fun AppRoot(vm: RadioViewModel) {
                     Sheet.Export -> ExportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onCopy = { clipboard.setText(AnnotatedString(it)) })
                     Sheet.Import -> ImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onPaste = { clipboard.getText()?.text })
                     Sheet.ImportM3u -> M3uImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
+                    Sheet.Bluetooth -> BluetoothSyncSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.ResetConfirm -> ConfirmSheet(
                         theme, "恢复初始电台库",
                         "会清空收藏、预设、隐藏 / 删除、自定义电台以及所有线路修改和失效记录，且无法撤销。",
