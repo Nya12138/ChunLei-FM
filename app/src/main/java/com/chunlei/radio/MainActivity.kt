@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -63,6 +64,7 @@ import com.chunlei.radio.ui.ActionSheet
 import com.chunlei.radio.ui.AllPage
 import com.chunlei.radio.ui.AppBackground
 import com.chunlei.radio.ui.BottomNav
+import com.chunlei.radio.ui.CarModeRoot
 import com.chunlei.radio.ui.ConfirmSheet
 import com.chunlei.radio.ui.CustomPage
 import com.chunlei.radio.ui.DeadSheet
@@ -196,25 +198,25 @@ fun AppRoot(vm: RadioViewModel) {
             LocalGroups(hasGeo = false)
         } else {
             val v = state.visible.filter { !it.world }
-            // 首页 = 「本市台」+「省台」，不把全省各市台都塞进来（其他地市台去「中国」页看）。
-            //  省台  = 台名含省名 / 「省」/「卫视」/「人民广播电台」
-            //  本市台 = city 字段就是本市（city 只在数据源 state 填了城市时才有值）
+            // 首页 = 「本市台」+「省台」。
+            //  city 已由「台名匹配地区表 → 地级市」算出，所以：
+            //    「怀远人民广播电台」→ city=蚌埠 → 只在蚌埠首页出现，不会跑到合肥
+            //  省台 = 台名以省名开头（「安徽生活广播」）
             val provZh = provNameMap[g.prov] ?: ""
             val provAll = v.filter { it.prov == g.prov }
 
             val provStations = provAll.filter { st ->
-                (provZh.isNotBlank() && st.name.contains(provZh)) ||
-                    st.name.contains("省") || st.name.contains("卫视") ||
-                    st.name.contains("人民广播电台")
+                provZh.isNotBlank() && st.name.startsWith(provZh)
             }
             val cityStations = if (g.city.isNotBlank()) {
-                provAll.filter { st -> st.city == g.city || st.name.contains(g.city) }
+                // 本市 = city 字段就是本市（台名匹配到的地级市）
+                provAll.filter { st -> st.city == g.city }
             } else emptyList()
 
-            // 去重：既是省台又是本市台的不重复出现
             val provIds = provStations.map { it.id }.toSet()
             val cityOnly = cityStations.filter { it.id !in provIds }
             val national = v.filter { it.prov == "cn" }.sortedBy { it.name }
+            val others = v.filter { it.prov == "other" }.sortedBy { it.name }
             LocalGroups(
                 hasGeo = true,
                 provName = provZh,
@@ -223,6 +225,7 @@ fun AppRoot(vm: RadioViewModel) {
                 city = cityOnly.sortedBy { it.name },
                 province = provStations.sortedBy { it.name },
                 national = national,
+                others = others,
             )
         }
     }
@@ -282,7 +285,28 @@ fun AppRoot(vm: RadioViewModel) {
         if (sheet != null) sheet = null else tab = "local"
     }
 
+    // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
+    val cfg = LocalConfiguration.current
+    val isCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
+
     Box(Modifier.fillMaxSize()) {
+        if (isCar) {
+            CarModeRoot(
+                vm = vm, state = state, theme = theme, groups = localGroups,
+                recentList = recentList, favList = favList, customList = customList,
+                provNameMap = provNameMap,
+                onMore = { sheet = Sheet.Action(it) },
+                onEditFreq = { sheet = Sheet.Freq(it) },
+                onOpenDead = { sheet = Sheet.Dead },
+                onBackup = { sheet = Sheet.Export },
+                onRestoreBackup = { sheet = Sheet.Import },
+                onResetLib = { sheet = Sheet.ResetConfirm },
+                onAddCustom = { sheet = Sheet.Editor(null) },
+                onImportM3u = { sheet = Sheet.ImportM3u },
+                onLocate = onLocate,
+                onPickProvince = { prov -> vm.setGeoManual(prov) },
+            )
+        } else {
         AppBackground(theme, Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
                 // 页面内容
@@ -351,6 +375,7 @@ fun AppRoot(vm: RadioViewModel) {
                     BottomNav(theme, tab, { tab = it }, navBadges, Modifier.fillMaxWidth())
                 }
             }
+        }
         }
 
         // ======================= 弹层 =======================

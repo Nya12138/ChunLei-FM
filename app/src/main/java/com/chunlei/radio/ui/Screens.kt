@@ -84,6 +84,7 @@ data class LocalGroups(
     val city: List<Station> = emptyList(),
     val province: List<Station> = emptyList(),
     val national: List<Station> = emptyList(),
+    val others: List<Station> = emptyList(),
 )
 
 fun isCurrentRow(state: UiState, st: Station): Boolean =
@@ -356,6 +357,7 @@ fun HomePage(
     val filtered = remember(full, chip, favList, recentList, state.all) {
         when {
             chip == "cn" -> groups.national
+            chip == "other" -> groups.others
             chip == "fav" -> favList
             chip == "recent" -> recentList
             chip.startsWith("cat:") -> full.filter { it.cat == chip.removePrefix("cat:") }
@@ -510,12 +512,13 @@ fun AllPage(
             ChipScroller {
                 ThemedChip(theme, "全部", provFilter == "all", { onProvFilter("all") })
                 ThemedChip(theme, "央广", provFilter == "cn", { onProvFilter("cn") })
-                state.provs.filter { it.id != "cn" }.forEach { p ->
+                ThemedChip(theme, "其他", provFilter == "other", { onProvFilter("other") })
+                state.provs.filter { it.id != "cn" && it.id != "other" }.forEach { p ->
                     ThemedChip(theme, p.name, provFilter == p.id, { onProvFilter(p.id) })
                 }
             }
         }
-        if (cities.isNotEmpty() && provFilter != "cn") {
+        if (cities.isNotEmpty() && provFilter != "cn" && provFilter != "other") {
             item(key = "city") {
                 Box(Modifier.padding(top = 8.dp)) {
                     ChipScroller {

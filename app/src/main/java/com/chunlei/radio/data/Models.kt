@@ -87,6 +87,7 @@ object HomeChips {
         "fav" to "收藏",
         "recent" to "历史",
         "cn" to "央广",
+        "other" to "其他",
         "cat:news" to "新闻",
         "cat:traffic" to "交通",
         "cat:music" to "音乐",
@@ -98,7 +99,7 @@ object HomeChips {
         "cat:rural" to "乡村",
         "cat:ethnic" to "民族语言",
         "cat:foreign" to "国际外语",
-        "cat:other" to "其他",
+        "cat:misc" to "未分类",
     ).toList()
 
     /** 默认显示：本地后紧跟收藏、历史，然后央广与常用分类（不含「本市」） */
@@ -112,6 +113,7 @@ object HomeChips {
         "city" -> "本市"
         "prov" -> "本省"
         "cn" -> "央广"
+        "other" -> "其他"
         "fav" -> "收藏"
         "recent" -> "历史"
         else -> if (key.startsWith("cat:")) Cats.label(key.removePrefix("cat:")) else key
