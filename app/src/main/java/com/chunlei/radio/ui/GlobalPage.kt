@@ -149,8 +149,8 @@ fun GlobalPage(
                         },
                         action = "刷新",
                         onAction = {
-                            vm.ensureCatalog()
-                            vm.globalSearch(query, g.genre, g.country, g.city)
+                            // 强制重拉目录（换网络/挂 VPN 后能拿到所在地区的全量清单）
+                            vm.ensureCatalog(force = true)
                         },
                     )
                 }
