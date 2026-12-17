@@ -88,6 +88,25 @@ object CnGeo {
             }
             list
         }.getOrDefault(emptyList())
+
+        // 3) 地区表（区县名 → 地级市 + 省），用于「电台名 → 归属地」匹配
+        areas = runCatching {
+            val text = context.assets.open("cn_areas.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(text).optJSONArray("areas") ?: JSONArray()
+            val list = ArrayList<Area>(arr.length())
+            for (i in 0 until arr.length()) {
+                val a = arr.optJSONArray(i) ?: continue
+                list.add(
+                    Area(
+                        key = a.optString(0),
+                        city = a.optString(1),
+                        prov = a.optString(2),
+                        isCounty = a.optString(3) == "county",
+                    )
+                )
+            }
+            list
+        }.getOrDefault(emptyList())
     }
 
     private fun inRing(x: Float, y: Float, ring: Ring): Boolean {
@@ -247,6 +266,201 @@ object CnGeo {
         "yinchuan" to "ningxia", "urumqi" to "xinjiang", "guiyang" to "guizhou",
         "kunming" to "yunnan", "nanning" to "guangxi", "guilin" to "guangxi", "beihai" to "guangxi",
         "haikou" to "hainan", "sanya" to "hainan", "lhasa" to "xizang", "chuxiong" to "yunnan",
+    )
+
+    /**
+     * 地区表：区县名 / 地级市名 → 地级市 + 省。
+     * 由 assets/cn_areas.json（3356 条，覆盖全国县级及以上）加载。
+     */
+    private class Area(val key: String, val city: String, val prov: String, val isCounty: Boolean)
+
+    private var areas: List<Area> = emptyList()
+
+    /**
+     * 从电台名做关键字匹配，得到 (地级市, 省份 id)。
+     *
+     * 这是本地台归属的**主要依据**——本地台的名字几乎都带地名：
+     *   「怀远人民广播电台」→ 怀远（县）→ 蚌埠市 / 安徽
+     *   「合肥交通信息广播」→ 合肥（市）→ 合肥 / 安徽
+     * 长名优先（「呼和浩特」优先于「呼和」）。
+     */
+    fun areaOf(name: String): Pair<String, String>? {
+        if (name.isBlank() || areas.isEmpty()) return null
+        for (a in areas) {
+            if (name.contains(a.key)) return a.city to a.prov
+        }
+        return null
+    }
+
+    /** 电台名里的地名（匹配到的最长关键字），用于「本市」筛选 */
+    fun areaKeyOf(name: String): String {
+        if (name.isBlank() || areas.isEmpty()) return ""
+        for (a in areas) {
+            if (name.contains(a.key)) return a.key
+        }
+        return ""
+    }
+
+    /**
+     * 台名里的地名 → 所属**地级市**（「怀远」→「蚌埠」）。
+     * 没有匹配返回空串。
+     */
+    fun cityFromName(name: String): String = areaOf(name)?.first.orEmpty()
+
+    /** 台名里的地名 → 省份 id */
+    fun provFromName(name: String): String {
+        areaOf(name)?.let { return it.second }
+        // 台名直接含省名（「安徽生活广播」）
+        for ((k, v) in PROV_ZH_ID) if (name.startsWith(k)) return v
+        return ""
+    }
+
+    private val PROV_ZH_ID: Map<String, String> = mapOf(
+        "北京" to "beijing", "天津" to "tianjin", "上海" to "shanghai", "重庆" to "chongqing",
+        "河北" to "hebei", "山西" to "shanxi", "内蒙古" to "neimenggu", "辽宁" to "liaoning",
+        "吉林" to "jilin", "黑龙江" to "heilongjiang", "江苏" to "jiangsu", "浙江" to "zhejiang",
+        "安徽" to "anhui", "福建" to "fujian", "江西" to "jiangxi", "山东" to "shandong",
+        "河南" to "henan", "湖北" to "hubei", "湖南" to "hunan", "广东" to "guangdong",
+        "广西" to "guangxi", "海南" to "hainan", "四川" to "sichuan", "贵州" to "guizhou",
+        "云南" to "yunnan", "西藏" to "xizang", "陕西" to "shaanxi", "甘肃" to "gansu",
+        "青海" to "qinghai", "宁夏" to "ningxia", "新疆" to "xinjiang",
+    )
+
+    /**
+     * 是否全国性电台（央广 / CCTV / CRI / 中国之声…）。
+     * 用于 `state` 为空时区分「央广」和「其他」两个分类。
+     */
+    fun isNational(name: String): Boolean {
+        val n = name.uppercase(Locale.US)
+        return n.startsWith("CNR") || n.startsWith("CCTV") || n.startsWith("CRI") ||
+            n.startsWith("CGTN") || n.startsWith("CNTV") ||
+            name.contains("中国") || name.contains("中央") ||
+            name.contains("中国之声") || name.contains("经济之声") || name.contains("音乐之声") ||
+            name.contains("中华") || name.contains("神州") ||
+            name.contains("国际广播") || name.contains("环球资讯") ||
+            n.contains("CHINA RADIO") || n.contains("CHINA NATIONAL")
+    }
+
+    /**
+     * 从台名里提取**本地地名**（本地台通常带地名，如「怀远人民广播电台」→ 怀远）。
+     *
+     * 规则：取台名开头的 2~4 个汉字，排除省级名、排除通用词（中国/中央/国际/新闻/交通/音乐…）。
+     * 这样「怀远人民广播电台」归到怀远、「合肥交通信息广播」归到合肥，
+     * 而「安徽生活广播」会被识别为省级（返回空），交给省台规则处理。
+     */
+    fun localName(name: String): String {
+        if (name.isBlank()) return ""
+        // 去掉括号补充说明
+        var n = name.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "").trim()
+        // 去掉末尾的台标/频率
+        n = n.replace(Regex("\\s*(FM|AM)\\s*\\d+(\\.\\d+)?", RegexOption.IGNORE_CASE), "").trim()
+        n = n.replace(Regex("\\s*(高清|HLS|AAC|伴音|在线|直播)\\s*", RegexOption.IGNORE_CASE), "").trim()
+
+        // 省级名开头 → 不是城市台
+        for (p in PROV_ZH) if (n.startsWith(p)) return ""
+
+        val generic = listOf(
+            "中国", "中央", "国际", "环球", "中华", "神州", "全国", "世界", "亚洲", "全球",
+            "新闻", "交通", "音乐", "经济", "文艺", "生活", "都市", "体育", "教育", "少儿",
+            "乡村", "农村", "民族", "外语", "故事", "评书", "相声", "戏曲", "广播", "电台",
+            "电视", "综合", "资讯", "之声", "频率", "经典", "流行", "怀旧", "汽车", "私家",
+            "城市", "公共", "应急", "旅游", "健康", "法律", "财经", "股市", "房产", "美食",
+            "老年", "青春", "校园", "金曲", "民歌", "古典", "轻音乐", "有声", "听书",
+        )
+        for (g in generic) if (n.startsWith(g)) return ""
+
+        // 已知城市名优先匹配（最可靠）：「合肥交通信息广播」→ 合肥
+        for (c in KNOWN_CITIES) {
+            if (n.startsWith(c)) return c
+        }
+
+        // 否则取开头连续汉字，但要**切掉紧跟的通用后缀**
+        val m = Regex("^[\\u4e00-\\u9fa5]{2,6}").find(n) ?: return ""
+        var token = m.value
+        // 「怀远人民广播电台」→ 去掉尾部的「人民」
+        for (suf in listOf("人民", "县", "市", "地区", "自治县", "自治州")) {
+            if (token.endsWith(suf) && token.length > suf.length + 1) {
+                token = token.removeSuffix(suf)
+            }
+        }
+        // 剩下的部分要以台名类词语开头，才认为前面是地名
+        val after = n.removePrefix(m.value)
+        val isPlaceLike = listOf(
+            "人民广播", "广播", "电台", "交通", "新闻", "综合", "音乐", "生活",
+            "经济", "文艺", "都市", "故事", "之声", "城市", "人民", "县", "市",
+        ).any { after.startsWith(it) }
+        if (!isPlaceLike) return ""
+        if (generic.any { token.contains(it) }) return ""
+        if (token.length < 2) return ""
+        return token
+    }
+
+    /**
+     * 已知本地地名（市/县/区/镇），用于精确匹配台名开头。
+     * 本地台命名习惯：「<地名><类型>广播」，如「合肥交通信息广播」「怀远人民广播电台」。
+     */
+    private val KNOWN_CITIES: List<String> = listOf(
+        // 安徽
+        "怀远", "合肥", "芜湖", "蚌埠", "安庆", "淮南", "马鞍山", "淮北", "铜陵", "黄山",
+        "滁州", "阜阳", "宿州", "六安", "亳州", "池州", "宣城", "义安", "桐城", "天长",
+        "明光", "界首", "宁国", "广德", "无为", "巢湖", "庐江", "肥东", "肥西", "长丰",
+        // 江苏
+        "南京", "苏州", "无锡", "常州", "南通", "徐州", "扬州", "镇江", "泰州", "盐城",
+        "淮安", "连云港", "宿迁", "江阴", "宜兴", "昆山", "常熟", "张家港", "太仓",
+        // 浙江
+        "杭州", "宁波", "温州", "嘉兴", "湖州", "绍兴", "金华", "衢州", "舟山", "丽水",
+        "义乌", "慈溪", "余姚", "诸暨", "上虞", "瑞安", "乐清", "温岭",
+        // 山东
+        "济南", "青岛", "烟台", "潍坊", "淄博", "济宁", "临沂", "泰安", "威海", "枣庄",
+        "东营", "日照", "聊城", "德州", "滨州", "菏泽",
+        // 河南
+        "郑州", "洛阳", "开封", "南阳", "新乡", "安阳", "商丘", "许昌", "平顶山", "周口",
+        "焦作", "信阳", "驻马店", "三门峡", "濮阳", "漯河", "鹤壁",
+        // 广东
+        "广州", "深圳", "东莞", "佛山", "珠海", "中山", "惠州", "汕头", "江门", "湛江",
+        "韶关", "茂名", "肇庆", "梅州", "汕尾", "河源", "阳江", "清远", "潮州", "揭阳",
+        // 湖北
+        "武汉", "宜昌", "襄阳", "荆州", "黄石", "十堰", "孝感", "荆门", "鄂州", "黄冈",
+        "咸宁", "随州", "恩施",
+        // 湖南
+        "长沙", "株洲", "湘潭", "衡阳", "邵阳", "岳阳", "常德", "张家界", "益阳", "郴州",
+        "永州", "怀化", "娄底", "湘西",
+        // 四川 / 重庆
+        "成都", "重庆", "绵阳", "德阳", "自贡", "泸州", "南充", "宜宾", "乐山", "达州",
+        "内江", "遂宁", "眉山", "广元", "雅安", "巴中", "资阳",
+        // 福建
+        "福州", "厦门", "泉州", "漳州", "莆田", "三明", "龙岩", "南平", "宁德",
+        // 江西
+        "南昌", "九江", "赣州", "宜春", "上饶", "萍乡", "新余", "景德镇", "吉安", "抚州", "鹰潭",
+        // 河北
+        "石家庄", "保定", "唐山", "邯郸", "邢台", "沧州", "廊坊", "衡水", "张家口", "承德",
+        "秦皇岛",
+        // 山西
+        "太原", "大同", "阳泉", "长治", "晋城", "朔州", "晋中", "运城", "忻州", "临汾", "吕梁",
+        // 辽宁 / 吉林 / 黑龙江
+        "沈阳", "大连", "鞍山", "抚顺", "本溪", "丹东", "锦州", "营口", "阜新", "辽阳",
+        "盘锦", "铁岭", "朝阳", "葫芦岛",
+        "长春", "吉林", "四平", "通化", "白山", "松原", "白城",
+        "哈尔滨", "齐齐哈尔", "牡丹江", "佳木斯", "大庆", "鸡西", "鹤岗", "双鸭山",
+        "伊春", "七台河", "绥化", "黑河",
+        // 西北 / 西南
+        "西安", "咸阳", "宝鸡", "渭南", "汉中", "延安", "榆林", "安康", "商洛",
+        "兰州", "天水", "白银", "酒泉", "张掖", "武威", "平凉", "庆阳",
+        "西宁", "银川", "石嘴山", "吴忠", "固原", "中卫", "乌鲁木齐", "克拉玛依",
+        "拉萨", "昆明", "曲靖", "玉溪", "丽江", "普洱", "临沧", "楚雄", "大理",
+        "贵阳", "遵义", "安顺", "六盘水", "凯里", "都匀",
+        "南宁", "柳州", "桂林", "北海", "梧州", "防城港", "钦州", "贵港", "玉林",
+        "百色", "贺州", "河池", "来宾", "崇左", "海口", "三亚", "儋州",
+        // 内蒙古
+        "呼和浩特", "包头", "乌海", "赤峰", "通辽", "鄂尔多斯", "呼伦贝尔", "巴彦淖尔",
+        "乌兰察布", "大港",
+    )
+
+    /** 省级名（中文），用于排除「安徽生活广播」这类省台 */
+    private val PROV_ZH = listOf(
+        "北京", "天津", "上海", "重庆", "河北", "山西", "内蒙古", "辽宁", "吉林", "黑龙江",
+        "江苏", "浙江", "安徽", "福建", "江西", "山东", "河南", "湖北", "湖南", "广东",
+        "广西", "海南", "四川", "贵州", "云南", "西藏", "陕西", "甘肃", "青海", "宁夏", "新疆",
     )
 
     /**

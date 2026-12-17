@@ -205,21 +205,28 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         for (r in GlobalCatalog.all()) {
             val isCn = r.cc.equals("CN", ignoreCase = true)
             val cat = GlobalFmt.catOf(r.genre, emptyList())
-            // 中国台的归属规则（**只看数据源的 state 字段，不按坐标**）：
-            //   state 为空字符串 → 网站没标城市/州（全国性电台、或数据源没填） → 归入「央广与其它」
-            //   state 有值       → 用它映射到省份（Jiangsu Sheng → jiangsu）
-            // 为什么不用坐标：广播电台的坐标极不可靠（CNR-3 的坐标落在安徽境内，
-            // 但它是中央台；转播台/随机点很常见），按坐标会把央广台算成地方台。
+            // 中国台归属，按**优先级**判定：
+            //   1) 台名能匹配到地区表（区县/地级市）→ 用它给出的省份与地级市
+            //      「怀远人民广播电台」→ 怀远县 → 蚌埠市 / 安徽（本地台名字基本都带地名）
+            //   2) 台名匹配不到 → 用数据源的 state 字段映射省份
+            //   3) state 也为空 → 全国性台归「央广」，其余归「其他」
+            // 全程不用坐标：广播电台坐标极不可靠（CNR-3 坐标落安徽但它是中央台）。
+            val area = if (isCn) CnGeo.areaOf(r.name) else null
             val provId = if (isCn) {
-                if (r.state.isBlank()) "cn" else CnGeo.provOf(r.state, r.name).ifBlank { "cn" }
+                when {
+                    area != null && area.second.isNotBlank() -> area.second
+                    r.state.isNotBlank() -> CnGeo.provOf(r.state, r.name).ifBlank {
+                        if (CnGeo.isNational(r.name)) "cn" else "other"
+                    }
+                    else -> if (CnGeo.isNational(r.name)) "cn" else "other"
+                }
             } else {
                 r.cc.lowercase(Locale.US)
             }
-            // 城市名：**只在 state 本身填了城市时才有城市**（state='Hefei' → 合肥）；
-            // state 只到省级（'Anhui Sheng'）时留空，绝不用坐标猜城市——
-            // 坐标会把铜陵的「义安电台」算成合肥。
+            // 城市（「本市」筛选用）：优先台名匹配出的地级市（怀远 → 蚌埠），其次 state 填的城市
             val cityName = if (isCn) {
-                if (r.state.isBlank()) "" else CnGeo.cityOf(r.state)
+                area?.first?.takeIf { it.isNotBlank() }
+                    ?: (if (r.state.isBlank()) "" else CnGeo.cityOf(r.state))
             } else {
                 r.state
             }

@@ -84,6 +84,7 @@ data class LocalGroups(
     val city: List<Station> = emptyList(),
     val province: List<Station> = emptyList(),
     val national: List<Station> = emptyList(),
+    val others: List<Station> = emptyList(),
 )
 
 fun isCurrentRow(state: UiState, st: Station): Boolean =
@@ -356,6 +357,7 @@ fun HomePage(
     val filtered = remember(full, chip, favList, recentList, state.all) {
         when {
             chip == "cn" -> groups.national
+            chip == "other" -> groups.others
             chip == "fav" -> favList
             chip == "recent" -> recentList
             chip.startsWith("cat:") -> full.filter { it.cat == chip.removePrefix("cat:") }
@@ -510,12 +512,13 @@ fun AllPage(
             ChipScroller {
                 ThemedChip(theme, "全部", provFilter == "all", { onProvFilter("all") })
                 ThemedChip(theme, "央广", provFilter == "cn", { onProvFilter("cn") })
-                state.provs.filter { it.id != "cn" }.forEach { p ->
+                ThemedChip(theme, "其他", provFilter == "other", { onProvFilter("other") })
+                state.provs.filter { it.id != "cn" && it.id != "other" }.forEach { p ->
                     ThemedChip(theme, p.name, provFilter == p.id, { onProvFilter(p.id) })
                 }
             }
         }
-        if (cities.isNotEmpty() && provFilter != "cn") {
+        if (cities.isNotEmpty() && provFilter != "cn" && provFilter != "other") {
             item(key = "city") {
                 Box(Modifier.padding(top = 8.dp)) {
                     ChipScroller {
@@ -574,10 +577,6 @@ fun FavPage(
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp)) {
-        if (recent.isNotEmpty()) {
-            item(key = "h_rec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "最近播放", sub = "${recent.size}") } }
-            stationItems(theme, state, vm, recent, onMore)
-        }
         item(key = "h_fav") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的收藏", sub = "${favs.size}") } }
         if (favs.isEmpty()) {
             item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "还没有收藏", "在电台行里点 ♥，或在播放器上点收藏。") } }
@@ -671,6 +670,7 @@ fun ManagePage(
     onOpenDead: () -> Unit,
     onBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
+    onBluetooth: () -> Unit = {},
     onResetLib: () -> Unit,
     onCopyQq: () -> Unit,
     modifier: Modifier = Modifier,
@@ -841,6 +841,8 @@ fun ManagePage(
                     ThemedButton(theme, "导出备份", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.COPY, height = 42.dp, onClick = onBackup)
                     ThemedButton(theme, "导入备份", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.REFRESH, height = 42.dp, onClick = onRestoreBackup)
                 }
+                Spacer(Modifier.height(8.dp))
+                ThemedButton(theme, "蓝牙同步到另一台设备", Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.GLOBE, height = 42.dp, onClick = onBluetooth)
                 Spacer(Modifier.height(8.dp))
                 ThemedButton(theme, "恢复初始电台库（清空本地改动）", Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.BAN, height = 42.dp, onClick = onResetLib)
             }
