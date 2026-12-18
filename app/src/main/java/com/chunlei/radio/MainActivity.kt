@@ -19,6 +19,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -49,6 +51,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
@@ -290,6 +293,23 @@ fun AppRoot(vm: RadioViewModel) {
     // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
     val cfg = LocalConfiguration.current
     val isCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
+
+    // 数据未就绪：先显示轻量启动页（首帧立即出，重活在后台）
+    if (!state.ready) {
+        AppBackground(theme, Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "春雷收音机",
+                        color = theme.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在载入电台…", color = theme.muted, fontSize = 12.sp)
+                }
+            }
+        }
+        return
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (isCar) {
