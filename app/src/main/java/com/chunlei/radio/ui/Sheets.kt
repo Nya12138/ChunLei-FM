@@ -610,7 +610,7 @@ fun ImportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onTo
 fun M3uImportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onToast: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     SheetFrame(theme, "导入 M3U / M3U8 列表", onDismiss) {
-        Text("粘贴包含 #EXTINF 的播放列表文本，自动识别名称与流地址导入到「自定义」；也可以直接粘贴多行 http 地址。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        Text("支持 M3U（#EXTINF）、每行「名称,地址」/「名称，地址」/「名称|地址」，也支持只贴地址。地址可为 mp3 / aac / m3u8 / 无扩展名直播流等多种格式，起播时自动识别流类型。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(8.dp))
         ThemedField(
             theme, text, { text = it }, Modifier.fillMaxWidth(),
@@ -669,6 +669,7 @@ fun BluetoothSyncSheet(
     var devices by remember { mutableStateOf(listOf<android.bluetooth.BluetoothDevice>()) }
     var status by remember { mutableStateOf("") }
     var receiving by remember { mutableStateOf(false) }
+    var customOnly by remember { mutableStateOf(false) }
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         devices = BluetoothSync.bonded()
@@ -689,9 +690,15 @@ fun BluetoothSyncSheet(
     SheetFrame(theme, "蓝牙同步", onDismiss) {
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
         Text(
-            "把本机的电台库与设置（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路）通过蓝牙直传给另一台设备。两台设备需先在系统蓝牙里配对。",
+            if (customOnly) "只把本机的「自定义电台」通过蓝牙合并到另一台设备（按地址去重，不改动对方的收藏 / 线路 / 设置）。两台设备需先在系统蓝牙里配对。"
+            else "把本机的电台库与设置（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路）通过蓝牙直传给另一台设备。两台设备需先在系统蓝牙里配对。",
             color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
         )
+        Spacer(Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ThemedChip(theme, "全部内容", !customOnly, { customOnly = false })
+            ThemedChip(theme, "仅自定义电台", customOnly, { customOnly = true })
+        }
         Spacer(Modifier.height(10.dp))
         ThemedButton(
             theme,
@@ -709,7 +716,7 @@ fun BluetoothSyncSheet(
                     BluetoothSync.startReceive(
                         onPayload = { text ->
                             Handler(Looper.getMainLooper()).post {
-                                val ok = vm.importJson(text)
+                                val ok = vm.importSyncJson(text)
                                 receiving = false
                                 status = if (ok) "已接收并导入（${text.length / 1024}KB）" else "接收到的数据无法解析"
                                 if (ok) onToast("蓝牙同步完成")
@@ -755,7 +762,7 @@ fun BluetoothSyncSheet(
                             theme, "发送", Modifier.width(76.dp), BtnTone.PRIMARY,
                             onClick = {
                                 status = "正在发送到 ${BluetoothSync.deviceName(d)}…"
-                                val payload = vm.exportJson()
+                                val payload = vm.exportJson(customOnly)
                                 BluetoothSync.send(d, payload) { ok, msg ->
                                     Handler(Looper.getMainLooper()).post {
                                         status = msg

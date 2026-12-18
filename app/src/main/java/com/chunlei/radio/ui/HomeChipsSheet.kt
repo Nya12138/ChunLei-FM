@@ -48,7 +48,7 @@ fun HomeChipsSheet(
 
     SheetFrame(theme, "自定义首页电台集合", onDismiss) {
         Text(
-            "勾选后按顺序显示在首页芯片条里；首项固定为「全部本地（本市＋本省）」。",
+            "勾选后按顺序显示在首页芯片条里；首项固定为「全部本地（本市＋省台）」，「本省」列出本省全部电台。",
             color = theme.sheetMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
         )
         Spacer(Modifier.height(10.dp))

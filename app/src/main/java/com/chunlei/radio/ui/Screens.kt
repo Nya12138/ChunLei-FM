@@ -86,7 +86,10 @@ data class LocalGroups(
     val cityName: String = "",
     val srcLabel: String = "",
     val city: List<Station> = emptyList(),
+    /** 省台（台名以省名开头） */
     val province: List<Station> = emptyList(),
+    /** 全省所有电台（含各地市台） */
+    val provAll: List<Station> = emptyList(),
     val national: List<Station> = emptyList(),
     val others: List<Station> = emptyList(),
 )
@@ -245,7 +248,7 @@ fun HomeHeader(
         when (theme.id) {
             ThemeId.INK -> {
                 val onAirStatus = when (state.playback) {
-                    Playback.PLAYING -> "正在播放"
+                    Playback.PLAYING -> if (state.streamInfo.isNotEmpty()) "正在播放 · ${state.streamInfo}" else "正在播放"
                     Playback.LOADING -> state.playbackNote.ifEmpty { "缓冲中…" }
                     Playback.PAUSED -> "已暂停"
                     Playback.ERROR -> "线路异常"
@@ -360,6 +363,7 @@ fun HomePage(
     }
     val filtered = remember(full, chip, favList, recentList, state.all) {
         when {
+            chip == "prov" -> groups.provAll
             chip == "cn" -> groups.national
             chip == "other" -> groups.others
             chip == "fav" -> favList
@@ -397,6 +401,7 @@ fun HomePage(
         item(key = "sec") {
             Box(Modifier.padding(horizontal = 16.dp)) {
                 val secTitle = when {
+                    chip == "prov" -> "本省电台"
                     chip == "cn" -> "央广电台"
                     chip == "fav" -> "我收藏的电台"
                     chip == "recent" -> "播放历史"
@@ -600,23 +605,15 @@ fun CustomPage(
     state: UiState,
     vm: RadioViewModel,
     list: List<Station>,
-    onAdd: () -> Unit,
-    onImport: () -> Unit,
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 118.dp)) {
-        item(key = "btns") {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ThemedButton(theme, "添加自定义电台", Modifier.weight(1f), BtnTone.PRIMARY, icon = GlyphKind.PLUS, height = 46.dp, onClick = onAdd)
-                ThemedButton(theme, "导入 M3U", Modifier.weight(0.72f), BtnTone.SECONDARY, height = 46.dp, onClick = onImport)
-            }
-        }
-        item(key = "sec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "自定义电台", sub = "${list.size}") } }
+        item(key = "sec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的自定义电台", sub = "${list.size}") } }
         if (list.isEmpty()) {
             item(key = "empty") {
-                Box(Modifier.padding(horizontal = 16.dp)) {
-                    EmptyHintCard(theme, "还没有自定义电台", "支持 m3u8 / m3u / mp3 / aac 等直播流地址，也可以粘贴 M3U 列表批量导入。")
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    EmptyHintCard(theme, "还没有自定义电台", "到「管理」→ 自定义电台 里添加：直接用链接添加、选取 M3U/TXT 文件导入，或粘贴文本批量导入。")
                 }
             }
         } else {
@@ -676,6 +673,10 @@ fun ManagePage(
     onRestoreBackup: () -> Unit,
     onBluetooth: () -> Unit = {},
     onToggleIsland: (Boolean) -> Unit = {},
+    onOpenEq: () -> Unit = {},
+    onAddByLink: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+    onImportM3u: () -> Unit = {},
     onResetLib: () -> Unit,
     onCopyQq: () -> Unit,
     modifier: Modifier = Modifier,
@@ -852,6 +853,34 @@ fun ManagePage(
                 ThemedButton(theme, "蓝牙同步到另一台设备", Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.GLOBE, height = 42.dp, onClick = onBluetooth)
                 Spacer(Modifier.height(8.dp))
                 ThemedButton(theme, "恢复初始电台库（清空本地改动）", Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.BAN, height = 42.dp, onClick = onResetLib)
+            }
+        }
+        // 音效 · 均衡器（EQ）
+        item(key = "eq") {
+            ManageCard(theme, "音效 · 均衡器（EQ）") {
+                Text(
+                    if (state.eqEnabled) "均衡器已开启 · 预设：${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
+                    else "均衡器已关闭（打开后可选预设或手动拖动 5 段增益，实时生效）",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                ThemedButton(theme, "打开均衡器设置", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 42.dp, onClick = onOpenEq)
+            }
+        }
+        // 自定义电台：添加入口（链接 / 选取文件 / 粘贴文本）
+        item(key = "customAdd") {
+            ManageCard(theme, "自定义电台") {
+                Text(
+                    "当前已添加 ${state.custom.size} 台。支持 mp3 / aac / m3u8 / 无扩展名直播流，以及每行「名称,地址」的多行文本。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                ThemedButton(theme, "用链接添加电台", Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.PLUS, height = 42.dp, onClick = onAddByLink)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemedButton(theme, "选取文件导入", Modifier.weight(1f), BtnTone.SECONDARY, height = 42.dp, onClick = onPickFile)
+                    ThemedButton(theme, "粘贴文本导入", Modifier.weight(1f), BtnTone.SECONDARY, height = 42.dp, onClick = onImportM3u)
+                }
             }
         }
         // 灵动岛 / 胶囊兼容

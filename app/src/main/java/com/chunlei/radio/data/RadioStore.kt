@@ -45,6 +45,14 @@ class RadioStore(context: Context) {
 
     init {
         load()
+        // v1.7.1 曾把「本省」芯片移除（并入全部本地）；这里一次性补回并置顶，保留用户其它自定义顺序
+        runCatching {
+            if (!prefs.getBoolean("chips_prov_v2", false)) {
+                if ("prov" !in homeChips) homeChips.add(0, "prov")
+                prefs.edit().putBoolean("chips_prov_v2", true).apply()
+                save()
+            }
+        }
     }
 
     // ------------------------------------------------------------------ 读写
@@ -259,6 +267,50 @@ class RadioStore(context: Context) {
         uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
         // volume 保留
         save()
+    }
+
+    /** 合并式导入：只把备份里的自定义电台加进来（按 url / id 去重），不动其它任何数据 */
+    fun mergeCustom(text: String): Int {
+        return try {
+            val o = JSONObject(text)
+            val arr = o.optJSONArray("custom") ?: return 0
+            var n = 0
+            val existUrls = custom.map { it.url }.toHashSet()
+            val existIds = custom.map { it.id }.toHashSet()
+            for (i in 0 until arr.length()) {
+                val j = arr.optJSONObject(i) ?: continue
+                val url = j.optString("url")
+                if (url.isBlank() || url in existUrls) continue
+                val alts = ArrayList<String>()
+                j.optJSONArray("alts")?.let { a ->
+                    for (k in 0 until a.length()) a.optString(k).takeIf { it.isNotBlank() }?.let { alts.add(it) }
+                }
+                seq += 1
+                var id = j.optString("id")
+                if (id.isBlank() || id in existIds) id = "cus-${System.currentTimeMillis().toString(36)}-$seq"
+                existIds.add(id)
+                existUrls.add(url)
+                custom.add(
+                    Station(
+                        id = id,
+                        name = j.optString("name").ifBlank { "自定义电台" }.take(40),
+                        prov = j.optString("prov", "other").ifBlank { "other" },
+                        city = j.optString("city"),
+                        cat = j.optString("cat", "other").ifBlank { "other" },
+                        url = url,
+                        alts = alts,
+                        src = "bt",
+                        freq = j.optString("freq"),
+                        builtin = false, custom = true,
+                    )
+                )
+                n++
+            }
+            if (n > 0) save()
+            n
+        } catch (_: Exception) {
+            0
+        }
     }
 
     /** 从导出的 JSON 文本导入（合并式覆盖） */

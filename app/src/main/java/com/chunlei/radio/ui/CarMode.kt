@@ -123,6 +123,8 @@ fun CarModeRoot(
     onLocate: () -> Unit,
     onPickProvince: (String) -> Unit,
     onCopyQq: () -> Unit = {},
+    onOpenEq: () -> Unit = {},
+    onPickFile: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf("local") }
     var query by rememberSaveable { mutableStateOf("") }
@@ -184,6 +186,8 @@ fun CarModeRoot(
                                         else -> CarManagePage(
                                             vm, state, theme, onOpenDead, onBackup, onRestoreBackup,
                                             onResetLib, onLocate, onPickProvince, onBluetooth, onCopyQq,
+                                            onOpenEq = onOpenEq, onAddByLink = onAddCustom,
+                                            onPickFile = onPickFile, onImportM3u = onImportM3u,
                                         )
                                     }
                                 }
@@ -724,6 +728,10 @@ private fun CarManagePage(
     onPickProvince: (String) -> Unit,
     onBluetooth: () -> Unit = {},
     onCopyQq: () -> Unit = {},
+    onOpenEq: () -> Unit = {},
+    onAddByLink: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+    onImportM3u: () -> Unit = {},
 ) {
     // 管理页直接复用手机端页面：内容 / 分组 / 主题样式与手机完全一致
     ManagePage(
@@ -734,6 +742,10 @@ private fun CarManagePage(
         onResetLib = onResetLib,
         onCopyQq = onCopyQq,
         onBluetooth = onBluetooth,
+        onOpenEq = onOpenEq,
+        onAddByLink = onAddByLink,
+        onPickFile = onPickFile,
+        onImportM3u = onImportM3u,
         modifier = Modifier.fillMaxSize(),
     )
 }

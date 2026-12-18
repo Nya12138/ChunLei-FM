@@ -81,6 +81,16 @@ class PlaybackService : MediaSessionService() {
         player = p
         RadioBridge.player = p
 
+        // 均衡器：给播放器固定一个音频会话 ID，EQ 直接挂在该会话上（无音频轨道时创建也不会崩）
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            val sid = am.generateAudioSessionId()
+            if (sid > 0) {
+                p.setAudioSessionId(sid)
+                AudioEqController.attach(this, sid)
+            }
+        }
+
         // 方向盘 / 蓝牙按键：把 next/prev 命令接管成「切台」
         val carPlayer = CarControlPlayer(this, p)
         themedPlayer = carPlayer
@@ -185,6 +195,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         inst = null
         RadioBridge.player = null
+        runCatching { AudioEqController.release() }
         mediaSession?.let { s ->
             s.player.release()
             s.release()
@@ -217,6 +228,11 @@ class PlaybackService : MediaSessionService() {
         /** 收藏状态变化时刷新按钮图标 */
         fun refreshFavButton() {
             runCatching { inst?.refreshFavButton() }
+        }
+
+        /** 均衡器设置变化后立即应用 */
+        fun applyEq() {
+            runCatching { inst?.let { AudioEqController.apply(it) } }
         }
     }
 }
