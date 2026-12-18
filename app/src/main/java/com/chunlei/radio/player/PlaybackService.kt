@@ -1,34 +1,49 @@
 package com.chunlei.radio.player
 
+import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.Futures
+import com.google.common.util.concurrent.ListenableFuture
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import com.chunlei.radio.MainActivity
+import com.chunlei.radio.R
 
 /**
  * 后台播放服务：
  *  - MediaSessionService + ExoPlayer，自动提供通知栏 / 锁屏媒体控制
+ *  - 方向盘 / 蓝牙耳机 / 系统媒体控件的 上一台 / 下一台 走 MediaSession 的 seekToNext/seekToPrevious
+ *    （单电台播放器默认没有 next/prev 队列，这里用 ForwardingPlayer 接管这两个命令并转给 RadioBridge 切台）
  *  - 直播音频调优：LoadControl 缓冲参数、HTTP 超时、允许跨协议重定向（http→https）
  *  - 音频焦点自动避让、耳机拔出自动暂停、熄屏继续播放（WakeMode）
+ *  - 灵动岛 / 胶囊兼容：可切换系统 MediaStyle 通知（管理页开关，默认四套主题通知）
  */
 @OptIn(UnstableApi::class)
 class PlaybackService : MediaSessionService() {
 
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
+    private var themedPlayer: CarControlPlayer? = null
 
     override fun onCreate() {
         super.onCreate()
-        // 四套主题化的常驻通知控制台
-        ThemedNotificationProvider.ensureChannel(this)
-        setMediaNotificationProvider(ThemedNotificationProvider(this))
+        inst = this
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(8_000)
@@ -63,7 +78,83 @@ class PlaybackService : MediaSessionService() {
 
         player = p
         RadioBridge.player = p
-        mediaSession = MediaSession.Builder(this, p).build()
+
+        // 方向盘 / 蓝牙按键：把 next/prev 命令接管成「切台」
+        val carPlayer = CarControlPlayer(this, p)
+        themedPlayer = carPlayer
+
+        val openApp = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        mediaSession = MediaSession.Builder(this, carPlayer)
+            .setSessionActivity(openApp)
+            .setCallback(sessionCallback)
+            .build()
+
+        applyNotificationStyle()
+    }
+
+
+    /** 通知 / 灵动岛 / 锁屏控制台里的「收藏」按钮：自定义会话命令 */
+    private val favCommand = SessionCommand("com.chunlei.radio.action.FAV", Bundle.EMPTY)
+
+    private val sessionCallback = object : MediaSession.Callback {
+        override fun onConnect(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): MediaSession.ConnectionResult {
+            val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
+                .add(favCommand)
+                .build()
+            val buttons = listOf(
+                CommandButton.Builder()
+                    .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
+                    .setIconResId(R.drawable.ic_notif_prev)
+                    .setDisplayName("上一台")
+                    .build(),
+                CommandButton.Builder()
+                    .setSessionCommand(favCommand)
+                    .setIconResId(R.drawable.ic_notif_fav)
+                    .setDisplayName("收藏")
+                    .build(),
+                CommandButton.Builder()
+                    .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
+                    .setIconResId(R.drawable.ic_notif_next)
+                    .setDisplayName("下一台")
+                    .build(),
+            )
+            return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
+                .setAvailableSessionCommands(cmds)
+                .setMediaButtonPreferences(buttons)
+                .build()
+        }
+
+        override fun onCustomCommand(
+            session: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            customCommand: SessionCommand,
+            args: Bundle,
+        ): ListenableFuture<SessionResult> {
+            if (customCommand.customAction == favCommand.customAction) {
+                RadioBridge.handleAction(this@PlaybackService, RadioBridge.ACTION_FAV)
+                return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+            }
+            return super.onCustomCommand(session, controller, customCommand, args)
+        }
+    }
+
+    /** 根据设置切换通知样式：灵动岛兼容（系统 MediaStyle）或 四套主题通知 */
+    private fun applyNotificationStyle() {
+        val island = islandCompat(this)
+        if (island) {
+            val sys = DefaultMediaNotificationProvider(this)
+            sys.setSmallIcon(R.drawable.ic_stat_radio)
+            setMediaNotificationProvider(sys)
+        } else {
+            ThemedNotificationProvider.ensureChannel(this)
+            setMediaNotificationProvider(ThemedNotificationProvider(this))
+        }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession
@@ -76,6 +167,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        inst = null
         RadioBridge.player = null
         mediaSession?.let { s ->
             s.player.release()
@@ -83,6 +175,70 @@ class PlaybackService : MediaSessionService() {
         }
         mediaSession = null
         player = null
+        themedPlayer = null
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        private var inst: PlaybackService? = null
+
+        private const val PREFS = "radio_state"
+        private const val KEY_ISLAND = "island"
+
+        /** 是否启用「灵动岛 / 胶囊兼容」（系统 MediaStyle 通知） */
+        fun islandCompat(context: Context): Boolean =
+            runCatching {
+                context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_ISLAND, false)
+            }.getOrDefault(false)
+
+        /** 设置切换后立即应用（服务在跑时） */
+        fun reapplyNotificationStyle(context: Context) {
+            runCatching { inst?.applyNotificationStyle() }
+        }
+    }
+}
+
+/**
+ * 播放器包装：
+ *  - 对外声明支持 上一台 / 下一台 命令（系统媒体控件、车机方向盘、蓝牙 AVRCP 才会显示/派发）
+ *  - 把 seekToNext/seekToPrevious 还原成「切台」交给 [RadioBridge]（ViewModel 在场走完整逻辑，否则用本地队列兜底）
+ */
+@OptIn(UnstableApi::class)
+private class CarControlPlayer(private val context: Context, player: Player) : ForwardingPlayer(player) {
+
+    override fun getAvailableCommands(): Player.Commands =
+        super.getAvailableCommands().buildUpon()
+            .add(Player.COMMAND_SEEK_TO_NEXT)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .add(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
+            .add(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
+            .build()
+
+    // ForwardingPlayer 的 isCommandAvailable 默认直接问被包装的 player，这里一并接管，
+    // 否则系统（方向盘 / 蓝牙 / 锁屏控件）看不到「下一台 / 上一台」按钮
+    override fun isCommandAvailable(command: Int): Boolean =
+        when (command) {
+            Player.COMMAND_SEEK_TO_NEXT,
+            Player.COMMAND_SEEK_TO_PREVIOUS,
+            Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+            Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> true
+            else -> super.isCommandAvailable(command)
+        }
+
+    override fun seekToNext() = step(1)
+
+    override fun seekToPrevious() = step(-1)
+
+    override fun seekToNextMediaItem() = step(1)
+
+    override fun seekToPreviousMediaItem() = step(-1)
+
+    private fun step(dir: Int) {
+        RadioBridge.handleAction(
+            context,
+            if (dir > 0) RadioBridge.ACTION_NEXT else RadioBridge.ACTION_PREV,
+        )
     }
 }

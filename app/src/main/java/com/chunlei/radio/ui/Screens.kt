@@ -40,6 +40,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -671,10 +675,13 @@ fun ManagePage(
     onBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
     onBluetooth: () -> Unit = {},
+    onToggleIsland: (Boolean) -> Unit = {},
     onResetLib: () -> Unit,
     onCopyQq: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val deadList = remember(state.all, state.dead) { state.all.filter { it.id in state.dead } }
     val hiddenList = remember(state.all, state.hidden, state.dead) { state.all.filter { it.id in state.hidden && it.id !in state.dead } }
     val deletedList = remember(state.all, state.deleted) { state.all.filter { it.id in state.deleted } }
@@ -845,6 +852,58 @@ fun ManagePage(
                 ThemedButton(theme, "蓝牙同步到另一台设备", Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.GLOBE, height = 42.dp, onClick = onBluetooth)
                 Spacer(Modifier.height(8.dp))
                 ThemedButton(theme, "恢复初始电台库（清空本地改动）", Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.BAN, height = 42.dp, onClick = onResetLib)
+            }
+        }
+        // 灵动岛 / 胶囊兼容
+        item(key = "island") {
+            ManageCard(theme, "灵动岛 / 胶囊兼容") {
+                Text(
+                    "开启后改用系统 MediaStyle 通知（带封面 + 上一台 / 下一台），更容易被小米焦点通知、OPPO 流体云、荣耀灵动胶囊等系统胶囊识别，锁屏媒体卡片也会显示封面。",
+                    color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "vivo（OriginOS 5+）：原子岛需要在「原子随身听 → 设置 → 更多设置 → 音源应用管理」里手动勾选本应用，才会显示在原子岛 / 锁屏 / 通知中心；未勾选时先显示在锁屏媒体卡片。",
+                    color = theme.accent, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+                Spacer(Modifier.height(10.dp))
+                ThemedButton(
+                    theme,
+                    if (state.island) "已开启 · 点击恢复主题通知" else "已关闭 · 点击开启兼容",
+                    Modifier.fillMaxWidth(),
+                    if (state.island) BtnTone.PRIMARY else BtnTone.SECONDARY,
+                    height = 42.dp,
+                    onClick = { onToggleIsland(!state.island) },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemedButton(
+                        theme, "复制 vivo 设置路径", Modifier.weight(1f), BtnTone.SECONDARY, height = 42.dp,
+                        onClick = {
+                            clipboard.setText(AnnotatedString("原子随身听 → 设置 → 更多设置 → 音源应用管理"))
+                        },
+                    )
+                    ThemedButton(
+                        theme, "打开通知设置", Modifier.weight(1f), BtnTone.SECONDARY, height = 42.dp,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }.onFailure {
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                            .setData(android.net.Uri.parse("package:" + context.packageName))
+                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    )
+                                }
+                            }
+                        },
+                    )
+                }
             }
         }
         // 主题

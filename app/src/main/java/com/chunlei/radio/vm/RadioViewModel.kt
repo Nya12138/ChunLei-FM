@@ -1,5 +1,6 @@
 package com.chunlei.radio.vm
 
+import androidx.compose.ui.graphics.toArgb
 import android.app.Application
 import android.content.ComponentName
 import android.os.Bundle
@@ -115,6 +116,8 @@ data class UiState(
     val lastScan: ScanSummary? = null,
     val sleepRemainSec: Int? = null,
     val theme: String = "ink",
+    /** 灵动岛 / 胶囊兼容开关 */
+    val island: Boolean = false,
     /** GeoNames 世界位置（全球页「你在这里」；国内则为国家 CN + 城市） */
     val world: WorldLoc? = null,
     /** 全球电台页状态（搜索 / 分类 / 国家 / 结果 / 加载 / 正在解析） */
@@ -146,6 +149,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
     private var watchdog: Job? = null
+    private var retryJob: Job? = null
+    private var retryCount = 0
+    private var fetchRetryJob: Job? = null
+    private var fetchRetryCount = 0
     private var playRun = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     private val saveRunnable = Runnable { store.save() }
@@ -172,6 +179,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         restoreLast()
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
+        RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
         RadioBridge.onToggle = { togglePower() }
         LauncherIcons.sync(app, store.theme)
         autoLocateByIpOnFirstLaunch()
@@ -316,6 +324,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 volume = store.volume,
                 lastScan = store.lastScan,
                 theme = store.theme,
+                island = store.island,
                 world = worldLoc,
                 global = st.global,
                 homeChips = store.homeChips.toList(),
@@ -389,6 +398,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 Player.STATE_READY -> {
                     watchdog?.cancel()
+                    resetRetry()
                     val playing = controller?.playWhenReady == true
                     _ui.update { it.copy(playback = if (playing) Playback.PLAYING else Playback.PAUSED) }
                 }
@@ -409,7 +419,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     else -> st
                 }
             }
-            if (isPlaying) watchdog?.cancel()
+            if (isPlaying) { watchdog?.cancel(); resetRetry() }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -448,9 +458,66 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (next < cands.size) {
             playCandidate(next)
         } else {
-            watchdog?.cancel()
-            _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "$reason · 线路均不可用") }
+            // 所有候选线路都失败：不停止播放，进入无限重试（网络恢复后自动接上）
+            scheduleRetry(reason)
         }
+    }
+
+    /** 网络中断 / 缓冲卡住时的兜底：按 2s→4s→6s…（上限 10s）退避，反复重试，直到恢复或被用户暂停/切台 */
+    private fun scheduleRetry(reason: String) {
+        val c = controller ?: return
+        if (currentStation == null) return
+        if (cands.isEmpty()) return
+        watchdog?.cancel()
+        val run = playRun
+        retryCount++
+        val waitMs = minOf(2000L * retryCount, 10_000L)
+        _ui.update {
+            it.copy(
+                playback = Playback.LOADING,
+                playbackNote = "$reason · 第 ${retryCount} 次重试中…",
+            )
+        }
+        retryJob?.cancel()
+        retryJob = viewModelScope.launch {
+            delay(waitMs)
+            if (run != playRun) return@launch
+            // 用户已暂停 / 停止（playWhenReady=false）则不再重试
+            if (c.playWhenReady == false) return@launch
+            candIdx = (candIdx + 1) % cands.size
+            playCandidate(candIdx)
+        }
+    }
+
+    /** 取流失败（网络异常）时的兜底重试：2s→4s…（上限 10s）反复尝试，直到取到地址或被用户暂停 / 切台 */
+    private fun scheduleFetchRetry(st: Station, run: Int) {
+        val c = controller ?: return
+        watchdog?.cancel()
+        fetchRetryCount++
+        val waitMs = minOf(2000L * fetchRetryCount, 10_000L)
+        _ui.update {
+            it.copy(
+                playback = Playback.LOADING,
+                playbackNote = "取流失败 · 第 ${fetchRetryCount} 次重试中…",
+            )
+        }
+        fetchRetryJob?.cancel()
+        fetchRetryJob = viewModelScope.launch {
+            delay(waitMs)
+            if (run != playRun) return@launch
+            if (c.playWhenReady == false) return@launch
+            fetchStreamThenPlay(st)
+        }
+    }
+
+    /** 播放恢复成功：清空重试计数 */
+    private fun resetRetry() {
+        retryJob?.cancel()
+        retryJob = null
+        retryCount = 0
+        fetchRetryJob?.cancel()
+        fetchRetryJob = null
+        fetchRetryCount = 0
     }
 
     /** 选台并播放 */
@@ -463,6 +530,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         store.last = st.id
         scheduleSave()
         currentStation = st
+        resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
         val c = controller
         if (c == null) {
@@ -534,10 +602,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 .distinct()
                 .take(4)
             if (list.isEmpty()) {
-                _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "该台暂时取不到可用流地址") }
-                messages.tryEmit("「${st.name}」暂时取不到可用流地址")
+                // 取不到流地址也不停止播放：退避后自动重试
+                scheduleFetchRetry(st, run)
                 return@launch
             }
+            fetchRetryCount = 0
             cands = list
             candIdx = 0
             playCandidate(0)
@@ -582,6 +651,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun buildMeta(st: Station): MediaMetadata = MediaMetadata.Builder()
         .setTitle(st.name)
         .setArtist(artistOf(st))
+        .apply {
+            artworkBytes(store.theme)?.let { bytes ->
+                setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            }
+        }
         .setExtras(Bundle().apply {
             putString("theme", store.theme)
             putString("band", StationFmt.bandOf(st))
@@ -589,6 +663,53 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         })
         .build()
 
+
+    /** 灵动岛 / 胶囊兼容开关：切换系统 MediaStyle 通知，立即生效 */
+    fun setIsland(v: Boolean) {
+        if (store.island == v) return
+        store.island = v
+        store.saveSync()
+        // 播放服务以独立布尔键读取（onCreate 时服务可能还没起来）
+        application.getSharedPreferences("radio_state", android.content.Context.MODE_PRIVATE)
+            .edit().putBoolean("island", v).apply()
+        refresh()
+        PlaybackService.reapplyNotificationStyle(application)
+        // 让正在显示的通知立刻用新提供器重建（仅切换 provider 不会主动重发通知）
+        runCatching {
+            controller?.let { c ->
+                val item = c.currentMediaItem
+                if (item != null) c.replaceMediaItem(c.currentMediaItemIndex, item.buildUpon().build())
+            }
+        }
+        messages.tryEmit(if (v) "已开启灵动岛 / 胶囊兼容（系统媒体通知）" else "已恢复主题通知")
+    }
+
+    /** 通知 / 灵动岛显示的封面：按主题色画一张 256x256 的台标图（无外部资源依赖） */
+    private val artworkCache = HashMap<String, ByteArray>()
+    private fun artworkBytes(themeKey: String): ByteArray? = runCatching {
+        artworkCache[themeKey]?.let { return@runCatching it }
+        val th = com.chunlei.radio.theme.AppThemes.of(themeKey)
+        val bmp = android.graphics.Bitmap.createBitmap(256, 256, android.graphics.Bitmap.Config.ARGB_8888)
+        val cv = android.graphics.Canvas(bmp)
+        val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        bg.color = th.bgBase.toArgb()
+        cv.drawRect(0f, 0f, 256f, 256f, bg)
+        val bar = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        bar.color = th.accent.toArgb()
+        val hs = floatArrayOf(64f, 120f, 88f, 150f, 96f, 132f, 72f)
+        val gap = 256f / hs.size
+        for (i in hs.indices) {
+            val x = i * gap + gap * 0.22f
+            bar.color = if (i % 2 == 0) th.accent.toArgb() else th.accent2.toArgb()
+            cv.drawRoundRect(x, 128f - hs[i] / 2f, x + gap * 0.56f, 128f + hs[i] / 2f, gap * 0.28f, gap * 0.28f, bar)
+        }
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+        bmp.recycle()
+        out.toByteArray().also { artworkCache[themeKey] = it }
+    }.getOrNull()
+
+    /** 切换主题后热更新封面 */
     /** 切换主题后热更新当前播放项元数据，让通知控制台立即换肤（不打断播放） */
     private fun refreshMediaMetadata() {
         val c = controller ?: return
@@ -687,7 +808,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val st = _ui.value
         val c = controller
         when (st.playback) {
-            Playback.PLAYING, Playback.LOADING -> c?.pause()
+            Playback.PLAYING, Playback.LOADING -> {
+                // 暂停时同时停掉断网重试，避免“已暂停却还在后台重连”
+                resetRetry()
+                watchdog?.cancel()
+                c?.pause()
+                _ui.update { it.copy(playback = Playback.PAUSED) }
+            }
             Playback.PAUSED -> c?.play()
             Playback.IDLE, Playback.ERROR -> {
                 val target = currentStation
@@ -710,6 +837,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun stopPlayback() {
         watchdog?.cancel()
+        resetRetry()
         runCatching { controller?.stop() }
         _ui.update { it.copy(playback = Playback.IDLE, playbackNote = "") }
     }
@@ -1827,11 +1955,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         watchdog?.cancel()
+        retryJob?.cancel()
+        fetchRetryJob?.cancel()
         scanJob?.cancel()
         sleepJob?.cancel()
         globalJob?.cancel()
         mainHandler.removeCallbacks(saveRunnable)
         RadioBridge.onStep = null
+        RadioBridge.onFav = null
         RadioBridge.onToggle = null
         store.save()
         runCatching { controller?.release() }
