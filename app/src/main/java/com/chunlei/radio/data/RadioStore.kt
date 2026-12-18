@@ -29,6 +29,9 @@ class RadioStore(context: Context) {
     /** 当前界面主题：ink / glass / signal / halo */
     var theme: String = "ink"
 
+    /** 灵动岛 / 胶囊兼容：用系统 MediaStyle 通知（默认用四套主题通知） */
+    var island: Boolean = false
+
     /** 首页显示哪几个筛选芯片（用户可在首页自定义；空 = 用默认） */
     val homeChips = ArrayList<String>(HomeChips.defaultEnabled)
 
@@ -135,6 +138,7 @@ class RadioStore(context: Context) {
             volume = o.optDouble("volume", 0.8).toFloat().coerceIn(0f, 1f)
             seq = o.optInt("seq", 1)
             theme = o.optString("theme", "ink").ifBlank { "ink" }
+            island = o.optBoolean("island", false)
 
             val g = o.optJSONObject("geo")
             if (g != null) {
@@ -203,6 +207,7 @@ class RadioStore(context: Context) {
         o.put("volume", volume.toDouble())
         o.put("seq", seq)
         o.put("theme", theme)
+        o.put("island", island)
         geo?.let { g ->
             o.put("geo", JSONObject().apply {
                 put("prov", g.prov); put("city", g.city); put("src", g.src)

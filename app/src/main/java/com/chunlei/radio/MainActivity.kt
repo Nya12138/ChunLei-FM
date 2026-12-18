@@ -367,6 +367,7 @@ fun AppRoot(vm: RadioViewModel) {
                             onRestoreBackup = { sheet = Sheet.Import },
                             onResetLib = { sheet = Sheet.ResetConfirm },
                             onBluetooth = { sheet = Sheet.Bluetooth },
+                            onToggleIsland = { vm.setIsland(it) },
                             onCopyQq = {
                                 clipboard.setText(AnnotatedString("2512246855"))
                                 toast = "已复制作者 QQ：2512246855"

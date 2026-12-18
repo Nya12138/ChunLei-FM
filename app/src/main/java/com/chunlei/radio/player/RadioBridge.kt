@@ -18,12 +18,14 @@ object RadioBridge {
     const val ACTION_TOGGLE = "com.chunlei.radio.action.NOTIF_TOGGLE"
     const val ACTION_PREV = "com.chunlei.radio.action.NOTIF_PREV"
     const val ACTION_NEXT = "com.chunlei.radio.action.NOTIF_NEXT"
+    const val ACTION_FAV = "com.chunlei.radio.action.NOTIF_FAV"
 
     private const val PREFS = "radio_queue"
     private const val KEY_QUEUE = "queue"
 
     @Volatile var onToggle: (() -> Unit)? = null
     @Volatile var onStep: ((Int) -> Unit)? = null
+    @Volatile var onFav: (() -> Unit)? = null
     @Volatile var player: Player? = null
 
     private data class QItem(val id: String, val name: String, val url: String, val sub: String, val band: String, val freq: String)
@@ -78,6 +80,7 @@ object RadioBridge {
             }
             ACTION_PREV -> step(context, -1)
             ACTION_NEXT -> step(context, 1)
+            ACTION_FAV -> onFav?.invoke()
         }
     }
 
