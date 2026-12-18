@@ -459,7 +459,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     else -> st
                 }
             }
-            if (isPlaying) { watchdog?.cancel(); resetRetry() }
+            if (isPlaying) {
+                watchdog?.cancel(); resetRetry()
+            } else if (!nudgePausing) {
+                // 不是补发引起的暂停（用户/通知栏/耳机）：取消还没恢复的补发
+                nudgeToken++
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -814,6 +819,61 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         writeBridgeQueue(q)
     }
 
+    /**
+     * 切到后台时调用：vivo 原子岛按“播放事件”动态触发（暂停→播放会弹胶囊），
+     * 光“一直在播、再回到桌面”不会重新触发。这里在退后台且正在播放时做一次极短的
+     * pause→play 状态刷新（60ms，不换台不断流），让原子岛/胶囊重新识别为正在播放。
+     */
+    /** 退后台补发“播放事件”的防误恢复控制 */
+    private var nudgeToken = 0
+    private var nudgePausing = false
+    /** 缓冲中切后台的挂起标记（当前不启用，保留字段避免调用处编译失败） */
+    private var pendingBgNudge = false
+
+    /** 退后台：不动会话（实测 vivo 不认后台发生的播放事件，退后台时补发无效） */
+    fun onAppBackground() {
+        pendingBgNudge = false
+    }
+
+    /**
+     * 回到前台：若正在播放，立刻做一次 1.2s 的 pause→play。
+     * vivo 原子岛只认“前台发生的播放事件 → 回桌面”这条路径（暂停再播放必弹胶囊），
+     * 所以把触发放在前台完成，之后用户回桌面胶囊才稳定出现。
+     */
+    fun onAppForeground() {
+        pendingBgNudge = false
+        val c = controller ?: return
+        if (c.isPlaying) nudgePlayingEvent()
+    }
+
+    /**
+     * 补发一次「播放中」事件：先暂停 NUDGE_PAUSE_MS 再恢复（在前台 onStart 调用）。
+     * vivo 原子岛/原子随身听对状态变化有轮询与异步处理（日志约 3s 一次），
+     * 80ms 的脉冲基本观察不到（所以之前时灵时不灵）；社区通用做法是「暂停一下再播放」就能再弹胶囊，
+     * 这里用约 1.2s 的暂停窗口模拟该路径（不换台、不重建解码器）。
+     */
+    private fun nudgePlayingEvent() {
+        val c = controller ?: return
+        if (!c.isPlaying || !c.playWhenReady) return
+        val token = ++nudgeToken
+        nudgePausing = true
+        runCatching { c.playWhenReady = false }
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            nudgePausing = false
+            if (token != nudgeToken) return@postDelayed
+            runCatching {
+                val cc = controller ?: return@postDelayed
+                val stt = cc.playbackState
+                if (stt != Player.STATE_ENDED && stt != Player.STATE_IDLE) cc.playWhenReady = true
+            }
+        }, NUDGE_PAUSE_MS)
+    }
+
+    private fun cancelNudge() {
+        nudgeToken++
+        nudgePausing = false
+    }
+
     /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
     fun stepStation(dir: Int) {
         val cur = currentStation
@@ -853,6 +913,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 // 暂停时同时停掉断网重试，避免“已暂停却还在后台重连”
                 resetRetry()
                 watchdog?.cancel()
+                cancelNudge()
                 c?.pause()
                 _ui.update { it.copy(playback = Playback.PAUSED) }
             }
@@ -1651,6 +1712,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         const val PAGE_STEP = 60
         /** 单次检索最多保留的命中数（避免 4 万条全进内存） */
         const val CATALOG_HIT_CAP = 5000
+        /** 退后台补发“播放事件”时的暂停时长：需长到能让 vivo 原子组件观察到 PAUSED→PLAYING */
+        const val NUDGE_PAUSE_MS = 1200L
     }
 
     /** 当前结果在主源全量目录里的完整命中数（用于分页） */

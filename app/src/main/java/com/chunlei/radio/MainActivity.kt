@@ -97,6 +97,16 @@ import kotlinx.coroutines.flow.collectLatest
 class MainActivity : ComponentActivity() {
     private val vm: RadioViewModel by viewModels()
 
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) vm.onAppBackground()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vm.onAppForeground()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
