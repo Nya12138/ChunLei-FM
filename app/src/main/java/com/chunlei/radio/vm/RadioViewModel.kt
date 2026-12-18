@@ -127,10 +127,11 @@ data class UiState(
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private val application = app
-    private val db = RadioDb.load(app).also { CnGeo.init(app, it.provinces) }
+    private val db = RadioDb.load(app) // CnGeo（省界多边形 371KB）在 init 的后台线程解析
     private val store = RadioStore(app)
     private val locator = GeoLocator(app, db)
-    private val worldGeo: WorldGeo = run { WorldGeo.init(app); WorldGeo.get()!! }
+    // WorldGeo（167KB 世界城市表）在 init 的后台线程加载；未就绪时用空库兜底，绝不阻塞主线程
+    private val worldGeo: WorldGeo get() = WorldGeo.get() ?: WorldGeo.EMPTY
 
     private val _ui = MutableStateFlow(
         UiState(provs = db.provinces, provOrder = db.provOrder, volume = store.volume)
@@ -173,17 +174,22 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var globalCurrent: GlobalStation? = null
 
     init {
-        worldLoc = worldGeo.fromGeo(store.geo, db.provinces.map { it.id }.toSet())
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
         RadioBridge.isFav = { currentStation?.let { store.favs.contains(it.id) } == true }
         RadioBridge.onToggle = { togglePower() }
-        LauncherIcons.sync(app, store.theme)
 
         // 重活（读 5MB 目录清单 / 建 5 万台列表）放后台线程，首帧立即显示，实现秒开
         viewModelScope.launch(Dispatchers.Default) {
-            GlobalCatalog.loadCache(application)
+            // 三份资源互不依赖，并行解析（省 ~400ms 就绪延迟）
+            val jWorld = async { WorldGeo.init(application) }
+            val jCn = async { CnGeo.init(application, db.provinces) }
+            val jCat = async { GlobalCatalog.loadCache(application) }
+            val jIcon = async { runCatching { LauncherIcons.sync(app, store.theme) } }
+            jWorld.await(); jCn.await(); jCat.await(); jIcon.await()
+            val provIds = db.provinces.map { it.id }.toSet()
+            worldLoc = worldGeo.fromGeo(store.geo, provIds)
             StreamStore.load(application)
             refresh()
             withContext(Dispatchers.Main) {
@@ -234,10 +240,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      */
     private fun globalAsStations(): List<Station> {
         if (!GlobalCatalog.isLoaded) return emptyList()
-        val out = ArrayList<Station>(GlobalCatalog.size)
-        for (r in GlobalCatalog.all()) {
+        val rows = GlobalCatalog.all()
+        val out = ArrayList<Station>(rows.size)
+        val catCache = HashMap<String, String>(256)
+        val streamEmpty = StreamStore.isEmpty()
+        for (r in rows) {
             val isCn = r.cc.equals("CN", ignoreCase = true)
-            val cat = GlobalFmt.catOf(r.genre, emptyList())
+            val cat = catCache.getOrPut(r.genre) { GlobalFmt.catOf(r.genre, emptyList()).intern() }
             // 中国台归属，按**优先级**判定：
             //   1) 台名能匹配到地区表（区县/地级市）→ 用它给出的省份与地级市
             //      「怀远人民广播电台」→ 怀远县 → 蚌埠市 / 安徽（本地台名字基本都带地名）
@@ -264,13 +273,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 r.state
             }
             // 名称清单没有链接；只有播放过、链接已存本地的台才带上 url
-            val cached = StreamStore.get(application, "rd:" + r.id)
+            val cached = if (streamEmpty) null else StreamStore.get(application, "rd:" + r.id)
             out.add(
                 Station(
                     id = "g-rd-" + r.id,
                     name = r.name,
-                    prov = provId,
-                    city = cityName,
+                    prov = provId.intern(),
+                    city = cityName.intern(),
                     cat = cat,
                     url = cached?.url.orEmpty(),
                     alts = cached?.alts.orEmpty(),

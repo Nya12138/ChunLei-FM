@@ -12,13 +12,25 @@ android {
         applicationId = "com.chunlei.radio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 23
-        versionName = "1.9.5"
+        versionCode = 24
+        versionName = "1.9.6"
         vectorDrawables { useSupportLibrary = true }
+    }
+
+    signingConfigs {
+        // 用 Android 调试签名给 release 包签名：可与已装的 debug 包覆盖安装（同一签名），但不再是 debuggable，系统安装时会做 dexopt AOT
+        create("shared") {
+            storeFile = file(System.getProperty("user.home") + "/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
         release {
+            signingConfig = signingConfigs.getByName("shared")
+            isDebuggable = false
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

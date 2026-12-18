@@ -77,21 +77,40 @@ object GlobalCatalog {
             if (meta.size < 2 || meta[0].toIntOrNull() != CACHE_VERSION) return false
             builtAt = meta[1]
             val list = ArrayList<Row>(MAX_ROWS)
-            f.bufferedReader().useLines { seq ->
-                seq.forEach { line ->
-                    if (line.isBlank()) return@forEach
-                    val p = line.split('\t')
-                    if (p.size < 11) return@forEach
-                    list.add(
-                        Row(
-                            id = p[0], name = p[1], tags = p[2],
-                            cc = p[3], countryName = p[4], countryZh = p[5], state = p[6],
-                            genre = p[7], genreZh = p[8], lang = p[9],
-                            br = p[10].toIntOrNull() ?: 0,
-                            lat = p.getOrNull(11)?.toIntOrNull() ?: 0,
-                            lon = p.getOrNull(12)?.toIntOrNull() ?: 0,
-                        )
-                    )
+            val fld = arrayOfNulls<String>(13)
+            f.bufferedReader().use { br ->
+                var line = br.readLine()
+                while (line != null) {
+                    if (line.isNotEmpty()) {
+                        // 手动按 \t 切列，避免逐行创建 List 与多余对象（5 万行明显提速）
+                        var k = 0
+                        var st = 0
+                        while (k < 13) {
+                            val idx = line.indexOf('\t', st)
+                            if (idx < 0) {
+                                fld[k] = line.substring(st)
+                                k++
+                                break
+                            }
+                            fld[k] = line.substring(st, idx)
+                            k++
+                            st = idx + 1
+                        }
+                        if (k >= 11) {
+                            list.add(
+                                Row(
+                                    id = fld[0].orEmpty(), name = fld[1].orEmpty(), tags = fld[2].orEmpty(),
+                                    cc = fld[3].orEmpty(), countryName = fld[4].orEmpty(), countryZh = fld[5].orEmpty(),
+                                    state = fld[6].orEmpty(),
+                                    genre = fld[7].orEmpty(), genreZh = fld[8].orEmpty(), lang = fld[9].orEmpty(),
+                                    br = fld[10]?.toIntOrNull() ?: 0,
+                                    lat = if (k > 11) fld[11]?.toIntOrNull() ?: 0 else 0,
+                                    lon = if (k > 12) fld[12]?.toIntOrNull() ?: 0 else 0,
+                                )
+                            )
+                        }
+                    }
+                    line = br.readLine()
                 }
             }
             if (list.isEmpty()) return false

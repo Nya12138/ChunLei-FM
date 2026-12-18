@@ -61,6 +61,8 @@ object StreamStore {
         }
     }
 
+    fun isEmpty(): Boolean = map.isEmpty()
+
     fun get(ctx: Context, id: String): Entry? {
         load(ctx)
         return synchronized(map) { map[id] }

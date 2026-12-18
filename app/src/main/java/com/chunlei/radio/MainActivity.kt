@@ -138,6 +138,24 @@ private sealed interface Sheet {
 fun AppRoot(vm: RadioViewModel) {
     val state by vm.ui.collectAsState()
     val theme = remember(state.theme) { AppThemes.of(state.theme) }
+
+    // 数据未就绪：只组合最轻的启动页（不做任何列表派生 / 权限注册 / 滚动恢复），首帧最快出
+    if (!state.ready) {
+        AppBackground(theme, Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        "春雷收音机",
+                        color = theme.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("正在载入电台…", color = theme.muted, fontSize = 12.sp)
+                }
+            }
+        }
+        return
+    }
+
     val context = LocalContext.current
     val view = LocalView.current
     val clipboard = LocalClipboardManager.current
@@ -293,23 +311,6 @@ fun AppRoot(vm: RadioViewModel) {
     // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
     val cfg = LocalConfiguration.current
     val isCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
-
-    // 数据未就绪：先显示轻量启动页（首帧立即出，重活在后台）
-    if (!state.ready) {
-        AppBackground(theme, Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        "春雷收音机",
-                        color = theme.ink, fontSize = 24.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    Text("正在载入电台…", color = theme.muted, fontSize = 12.sp)
-                }
-            }
-        }
-        return
-    }
 
     Box(Modifier.fillMaxSize()) {
         if (isCar) {
