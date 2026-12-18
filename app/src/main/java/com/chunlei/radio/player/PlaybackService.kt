@@ -99,6 +99,25 @@ class PlaybackService : MediaSessionService() {
     /** 通知 / 灵动岛 / 锁屏控制台里的「收藏」按钮：自定义会话命令 */
     private val favCommand = SessionCommand("com.chunlei.radio.action.FAV", Bundle.EMPTY)
 
+    /** 通知 / 灵动岛 / 锁屏上的三个按钮：上一台、收藏（实心/空心随收藏状态）、下一台 */
+    private fun buildButtons(fav: Boolean): List<CommandButton> = listOf(
+        CommandButton.Builder()
+            .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
+            .setIconResId(R.drawable.ic_notif_prev)
+            .setDisplayName("上一台")
+            .build(),
+        CommandButton.Builder()
+            .setSessionCommand(favCommand)
+            .setIconResId(if (fav) R.drawable.ic_notif_fav else R.drawable.ic_notif_fav_off)
+            .setDisplayName(if (fav) "已收藏" else "收藏")
+            .build(),
+        CommandButton.Builder()
+            .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
+            .setIconResId(R.drawable.ic_notif_next)
+            .setDisplayName("下一台")
+            .build(),
+    )
+
     private val sessionCallback = object : MediaSession.Callback {
         override fun onConnect(
             session: MediaSession,
@@ -107,26 +126,9 @@ class PlaybackService : MediaSessionService() {
             val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(favCommand)
                 .build()
-            val buttons = listOf(
-                CommandButton.Builder()
-                    .setPlayerCommand(Player.COMMAND_SEEK_TO_PREVIOUS)
-                    .setIconResId(R.drawable.ic_notif_prev)
-                    .setDisplayName("上一台")
-                    .build(),
-                CommandButton.Builder()
-                    .setSessionCommand(favCommand)
-                    .setIconResId(R.drawable.ic_notif_fav)
-                    .setDisplayName("收藏")
-                    .build(),
-                CommandButton.Builder()
-                    .setPlayerCommand(Player.COMMAND_SEEK_TO_NEXT)
-                    .setIconResId(R.drawable.ic_notif_next)
-                    .setDisplayName("下一台")
-                    .build(),
-            )
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(cmds)
-                .setMediaButtonPreferences(buttons)
+                .setMediaButtonPreferences(buildButtons(RadioBridge.isFav?.invoke() ?: false))
                 .build()
         }
 
@@ -142,6 +144,11 @@ class PlaybackService : MediaSessionService() {
             }
             return super.onCustomCommand(session, controller, customCommand, args)
         }
+    }
+
+    /** 收藏状态变化 / 切台时刷新会话按钮图标（通知栏、灵动岛、锁屏同步） */
+    private fun refreshFavButton() {
+        runCatching { mediaSession?.setMediaButtonPreferences(buildButtons(RadioBridge.isFav?.invoke() ?: false)) }
     }
 
     /** 根据设置切换通知样式：灵动岛兼容（系统 MediaStyle）或 四套主题通知 */
@@ -196,6 +203,11 @@ class PlaybackService : MediaSessionService() {
         /** 设置切换后立即应用（服务在跑时） */
         fun reapplyNotificationStyle(context: Context) {
             runCatching { inst?.applyNotificationStyle() }
+        }
+
+        /** 收藏状态变化时刷新按钮图标 */
+        fun refreshFavButton() {
+            runCatching { inst?.refreshFavButton() }
         }
     }
 }

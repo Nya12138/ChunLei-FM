@@ -177,6 +177,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
+        RadioBridge.isFav = { currentStation?.let { store.favs.contains(it.id) } == true }
         RadioBridge.onToggle = { togglePower() }
         LauncherIcons.sync(app, store.theme)
 
@@ -562,6 +563,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         currentStation = st
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
+        PlaybackService.refreshFavButton()
         val c = controller
         if (c == null) {
             pendingStation = st
@@ -979,6 +981,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (store.favs.contains(id)) store.favs.remove(id) else store.favs.add(id)
         store.save()
         refresh()
+        // 通知栏 / 灵动岛 / 锁屏的心形按钮跟随收藏状态
+        PlaybackService.refreshFavButton()
     }
 
     fun setPreset(index: Int, id: String?) {
@@ -1993,6 +1997,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         mainHandler.removeCallbacks(saveRunnable)
         RadioBridge.onStep = null
         RadioBridge.onFav = null
+        RadioBridge.isFav = null
         RadioBridge.onToggle = null
         store.save()
         runCatching { controller?.release() }
