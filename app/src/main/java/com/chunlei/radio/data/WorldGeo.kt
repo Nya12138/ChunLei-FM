@@ -86,6 +86,9 @@ class WorldGeo private constructor(
         @Volatile
         private var inst: WorldGeo? = null
 
+        /** 尚未加载完成时的安全空库（不阻塞主线程） */
+        internal val EMPTY: WorldGeo = WorldGeo(emptyList(), emptyList())
+
         fun init(context: Context) {
             if (inst != null) return
             synchronized(this) {
