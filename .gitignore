@@ -39,3 +39,4 @@ tools/.probe_cache.json
 
 # 数据源下载缓存（可由 tools/build_world_geo.py 重新生成）
 tools/.world_cache/
+tools/.*
