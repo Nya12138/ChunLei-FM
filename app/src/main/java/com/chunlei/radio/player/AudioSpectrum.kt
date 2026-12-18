@@ -32,6 +32,17 @@ object AudioSpectrum {
     private const val MAX_HZ = 12000.0
 
     private val lock = Any()
+
+    /** 只有界面可见且在播放时才做 FFT（后台/暂停时省掉音频线程开销） */
+    @Volatile
+    private var active = false
+
+    fun setActive(on: Boolean) {
+        if (active == on) return
+        active = on
+        if (!on) clear()
+    }
+
     private val bins = FloatArray(BINS)
     private val peak = FloatArray(BINS) { 0.22f }
     private val ring = FloatArray(FFT_N)
@@ -61,7 +72,7 @@ object AudioSpectrum {
 
     /** 喂入一段解码后的 PCM */
     fun feed(data: ByteArray, size: Int, channels: Int, sampleRate: Int, encoding: Int) {
-        if (size <= 0) return
+        if (size <= 0 || !active) return
         synchronized(lock) {
             if (this.sampleRate != sampleRate || this.channels != channels || this.encoding != encoding) {
                 this.sampleRate = sampleRate

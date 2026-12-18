@@ -27,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -229,42 +230,44 @@ fun CardSpectrum(
     barCount: Int = 14,
 ) {
     val spectrumState = LocalSpectrum.current
-    Canvas(modifier) {
+    Spacer(modifier.drawWithCache {
         val n = barCount
         val gap = size.width / n
         val bw = gap * 0.60f
-        val spec = if (live) spectrumState.value else emptyList()
-        var maxV = 0f
-        for (x in spec) if (x > maxV) maxV = x
-        val useReal = live && spec.size >= 2 && maxV > 0.012f
         val brush = Brush.verticalGradient(colors, startY = size.height, endY = 0f)
         val staticColor = colors.first()
-        for (i in 0 until n) {
-            val v = when {
-                useReal -> {
-                    val pos = i.toFloat() / (n - 1).coerceAtLeast(1) * (spec.size - 1)
-                    val lo = pos.toInt()
-                    val hi = (lo + 1).coerceAtMost(spec.size - 1)
-                    val fr = pos - lo
-                    val mixed = spec[lo] + (spec[hi] - spec[lo]) * fr
-                    (0.10f + 0.90f * mixed).coerceIn(0.08f, 1f)
+        onDrawBehind {
+            val spec = if (live) spectrumState.value else emptyList()
+            var maxV = 0f
+            for (x in spec) if (x > maxV) maxV = x
+            val useReal = live && spec.size >= 2 && maxV > 0.012f
+            for (i in 0 until n) {
+                val v = when {
+                    useReal -> {
+                        val pos = i.toFloat() / (n - 1).coerceAtLeast(1) * (spec.size - 1)
+                        val lo = pos.toInt()
+                        val hi = (lo + 1).coerceAtMost(spec.size - 1)
+                        val fr = pos - lo
+                        val mixed = spec[lo] + (spec[hi] - spec[lo]) * fr
+                        (0.10f + 0.90f * mixed).coerceIn(0.08f, 1f)
+                    }
+                    live -> 0.10f + 0.16f * abs(sin(i * 0.9f + seed.toFloat()))
+                    else -> 0.22f + 0.55f * abs(sin(i * 1.31f + seed * 1.7f)) * (0.55f + 0.45f * abs(sin(i * 0.33f + seed)))
                 }
-                live -> 0.10f + 0.16f * abs(sin(i * 0.9f + seed.toFloat()))
-                else -> 0.22f + 0.55f * abs(sin(i * 1.31f + seed * 1.7f)) * (0.55f + 0.45f * abs(sin(i * 0.33f + seed)))
-            }
-            val h = (size.height * v).coerceAtLeast(bw * 0.85f)
-            val x = i * gap + (gap - bw) / 2f
-            if (useReal) {
-                drawRoundRect(
-                    brush = brush, topLeft = Offset(x, size.height - h), size = Size(bw, h),
-                    cornerRadius = CornerRadius(bw / 2.6f), alpha = 0.95f,
-                )
-            } else {
-                drawRoundRect(
-                    color = staticColor, topLeft = Offset(x, size.height - h), size = Size(bw, h),
-                    cornerRadius = CornerRadius(bw / 2.6f),
-                )
+                val h = (size.height * v).coerceAtLeast(bw * 0.85f)
+                val x = i * gap + (gap - bw) / 2f
+                if (useReal) {
+                    drawRoundRect(
+                        brush = brush, topLeft = Offset(x, size.height - h), size = Size(bw, h),
+                        cornerRadius = CornerRadius(bw / 2.6f), alpha = 0.95f,
+                    )
+                } else {
+                    drawRoundRect(
+                        color = staticColor, topLeft = Offset(x, size.height - h), size = Size(bw, h),
+                        cornerRadius = CornerRadius(bw / 2.6f),
+                    )
+                }
             }
         }
-    }
+    })
 }
