@@ -173,7 +173,7 @@ private fun LazyListScope.stationItems(
 ) {
     if (theme.isGlass || theme.isHalo) {
         val chunks = list.chunked(12)
-        itemsIndexed(chunks) { ci, chunk ->
+        itemsIndexed(chunks, key = { ci, chunk -> "c-" + (chunk.firstOrNull()?.id ?: ci) }) { ci, chunk ->
             ListCard(theme, Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
                 chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, onMore, onPlay = onPlay) }
             }
