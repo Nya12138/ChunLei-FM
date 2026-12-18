@@ -14,6 +14,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import com.google.common.collect.ImmutableList
+import androidx.media3.session.MediaNotification
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.SessionCommand
@@ -163,7 +165,8 @@ class PlaybackService : MediaSessionService() {
         if (island) {
             val sys = DefaultMediaNotificationProvider(this)
             sys.setSmallIcon(R.drawable.ic_stat_radio)
-            setMediaNotificationProvider(sys)
+            // 包一层补 FLAG_ONGOING_EVENT：vivo 原子岛等系统胶囊只认 IsOngoing 的媒体通知
+            setMediaNotificationProvider(OngoingNotificationProvider(sys))
         } else {
             ThemedNotificationProvider.ensureChannel(this)
             setMediaNotificationProvider(ThemedNotificationProvider(this))
@@ -259,4 +262,28 @@ private class CarControlPlayer(private val context: Context, player: Player) : F
             if (dir > 0) RadioBridge.ACTION_NEXT else RadioBridge.ACTION_PREV,
         )
     }
+}
+
+
+/**
+ * 转发 [DefaultMediaNotificationProvider]（系统 MediaStyle 通知），仅补一个 FLAG_ONGOING_EVENT 标记。
+ * 背景：R8/新版本后系统 MediaStyle 通知不带 ONGOING 标记，vivo 原子岛判定 IsOngoing=false 就不显示胶囊。
+ */
+@OptIn(UnstableApi::class)
+private class OngoingNotificationProvider(
+    private val base: DefaultMediaNotificationProvider,
+) : MediaNotification.Provider {
+    override fun createNotification(
+        mediaSession: MediaSession,
+        customLayout: ImmutableList<CommandButton>,
+        actionFactory: MediaNotification.ActionFactory,
+        callback: MediaNotification.Provider.Callback,
+    ): MediaNotification {
+        val mn = base.createNotification(mediaSession, customLayout, actionFactory, callback)
+        mn.notification.flags = mn.notification.flags or android.app.Notification.FLAG_ONGOING_EVENT
+        return mn
+    }
+
+    override fun handleCustomCommand(mediaSession: MediaSession, action: String, extras: Bundle): Boolean =
+        base.handleCustomCommand(mediaSession, action, extras)
 }
