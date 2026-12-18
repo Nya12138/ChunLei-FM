@@ -26,6 +26,7 @@ object RadioBridge {
     @Volatile var onToggle: (() -> Unit)? = null
     @Volatile var onStep: ((Int) -> Unit)? = null
     @Volatile var onFav: (() -> Unit)? = null
+    @Volatile var isFav: (() -> Boolean)? = null
     @Volatile var player: Player? = null
 
     private data class QItem(val id: String, val name: String, val url: String, val sub: String, val band: String, val freq: String)
@@ -80,7 +81,15 @@ object RadioBridge {
             }
             ACTION_PREV -> step(context, -1)
             ACTION_NEXT -> step(context, 1)
-            ACTION_FAV -> onFav?.invoke()
+            ACTION_FAV -> {
+                val cb = onFav
+                if (cb != null) {
+                    cb()
+                } else {
+                    // ViewModel 不在（App 退出但服务仍在播）：直接改本地收藏
+                    toggleFavDirect(context)
+                }
+            }
         }
     }
 
@@ -119,6 +128,25 @@ object RadioBridge {
             val raw = sp.getString("state", null) ?: return@runCatching
             val o = JSONObject(raw)
             o.put("last", next.id)
+            sp.edit().putString("state", o.toString()).apply()
+        }
+    }
+
+    /** 无 ViewModel 时的收藏兜底：改 prefs 里的 favs（下次打开 App 即同步） */
+    private fun toggleFavDirect(context: Context) {
+        val id = player?.currentMediaItem?.mediaId ?: return
+        if (id.isBlank()) return
+        runCatching {
+            val sp = context.applicationContext.getSharedPreferences("radio_state", Context.MODE_PRIVATE)
+            val raw = sp.getString("state", null) ?: return
+            val o = JSONObject(raw)
+            val favs = o.optJSONArray("favs") ?: JSONArray()
+            val arr = ArrayList<String>()
+            for (i in 0 until favs.length()) favs.optString(i).takeIf { it.isNotBlank() }?.let { arr.add(it) }
+            if (arr.contains(id)) arr.remove(id) else arr.add(id)
+            val na = JSONArray()
+            arr.forEach { na.put(it) }
+            o.put("favs", na)
             sp.edit().putString("state", o.toString()).apply()
         }
     }
