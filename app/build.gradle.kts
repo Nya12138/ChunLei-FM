@@ -12,8 +12,8 @@ android {
         applicationId = "com.chunlei.radio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 25
-        versionName = "1.9.7"
+        versionCode = 26
+        versionName = "1.9.8"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -31,7 +31,9 @@ android {
         release {
             signingConfig = signingConfigs.getByName("shared")
             isDebuggable = false
-            isMinifyEnabled = false
+            // R8 完整优化：代码缩减 + 全局优化 + 资源压缩（官方文档：冷启动可再快 30~40%）
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
