@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -57,6 +58,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.chunlei.radio.data.Cats
@@ -109,9 +111,19 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(
                 LocalDensity provides Density(baseDensity.density * scale, fontScale = 1f)
             ) {
-                val state by vm.ui.collectAsState()
+                val state by vm.ui.collectAsStateWithLifecycle()
                 val theme = remember(state.theme) { AppThemes.of(state.theme) }
-                val spectrum = rememberLiveSpectrum(active = state.playback == Playback.PLAYING)
+                // 只有界面在前台可见时才跑频谱轮询（后台/熄屏时省电）
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                var resumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) }
+                DisposableEffect(lifecycleOwner) {
+                    val obs = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+                        resumed = lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+                    }
+                    lifecycleOwner.lifecycle.addObserver(obs)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                }
+                val spectrum = rememberLiveSpectrum(active = state.playback == Playback.PLAYING && resumed)
                 CompositionLocalProvider(LocalAppTheme provides theme, LocalSpectrum provides spectrum) {
                     AppRoot(vm)
                 }
@@ -136,7 +148,7 @@ private sealed interface Sheet {
 
 @Composable
 fun AppRoot(vm: RadioViewModel) {
-    val state by vm.ui.collectAsState()
+    val state by vm.ui.collectAsStateWithLifecycle()
     val theme = remember(state.theme) { AppThemes.of(state.theme) }
 
     // 数据未就绪：只组合最轻的启动页（不做任何列表派生 / 权限注册 / 滚动恢复），首帧最快出

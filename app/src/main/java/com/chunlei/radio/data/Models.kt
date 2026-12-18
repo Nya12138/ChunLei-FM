@@ -1,6 +1,9 @@
 package com.chunlei.radio.data
 
+import androidx.compose.runtime.Immutable
+
 /** 电台（内置或自定义） */
+@Immutable
 data class Station(
     val id: String,
     val name: String,

@@ -41,6 +41,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.draw.drawWithCache
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -480,52 +484,60 @@ fun EqMini(
 /** 实时波形（首页 Hero 使用）：播放时起伏、缓冲时扫动、待机时低振幅静止 */
 @Composable
 fun LiveWave(theme: AppTheme, active: Boolean, loading: Boolean, modifier: Modifier = Modifier, bars: Int = 40) {
-    val transition = rememberInfiniteTransition(label = "wave")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "wavePhase",
-    )
+    // 轻量相位：20fps 计时器替代 60fps 的 InfiniteTransition（不空转 Choreographer，也不在待机时耗电）
+    val phase = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(active, loading) {
+        if (!active && !loading) return@LaunchedEffect
+        val start = android.os.SystemClock.uptimeMillis()
+        while (isActive) {
+            phase.floatValue = ((android.os.SystemClock.uptimeMillis() - start) % 1600L) / 1600f
+            delay(50)
+        }
+    }
     val spectrumState = LocalSpectrum.current
-    Canvas(modifier) {
-        val n = bars
-        val gap = size.width / n
-        val bw = gap * 0.52f
+    // drawWithCache：渐变 Brush 只在尺寸/主题变化时创建一次，不再每帧 new
+    Spacer(modifier.drawWithCache {
         val colors = theme.spectrum
         val brush = Brush.horizontalGradient(colors, startX = 0f, endX = size.width)
         val dimBrush = Brush.horizontalGradient(listOf(theme.muted.copy(alpha = 0.5f), theme.muted.copy(alpha = 0.35f)))
-        // 播放中：使用真实 PCM 频谱（16 段插值到 n 根柱子），没有数据时用轻量占位
-        val spec = spectrumState.value
-        var specMax = 0f
-        for (x in spec) if (x > specMax) specMax = x
-        val useReal = active && spec.size >= 2 && specMax > 0.012f
-        for (i in 0 until n) {
-            val base = 0.25f + 0.55f * abs(sin(i * 0.62f + 0.5f)) * (0.6f + 0.4f * abs(sin(i * 0.21f)))
-            val v = when {
-                useReal -> {
-                    val pos = i.toFloat() / (n - 1).coerceAtLeast(1) * (spec.size - 1)
-                    val lo = pos.toInt()
-                    val hi = (lo + 1).coerceAtMost(spec.size - 1)
-                    val fr = pos - lo
-                    val mixed = spec[lo] + (spec[hi] - spec[lo]) * fr
-                    val prev = if (lo > 0) spec[lo - 1] else mixed
-                    val nb = (prev + mixed * 2f + spec[hi]) / 4f
-                    (0.10f + 0.90f * nb).coerceIn(0.08f, 1f)
+        val n = bars
+        val gap = size.width / n
+        val bw = gap * 0.52f
+        onDrawBehind {
+            // 播放中：使用真实 PCM 频谱（16 段插值到 n 根柱子），没有数据时用轻量占位
+            val spec = spectrumState.value
+            var specMax = 0f
+            for (x in spec) if (x > specMax) specMax = x
+            val useReal = active && spec.size >= 2 && specMax > 0.012f
+            for (i in 0 until n) {
+                val base = 0.25f + 0.55f * abs(sin(i * 0.62f + 0.5f)) * (0.6f + 0.4f * abs(sin(i * 0.21f)))
+                val v = when {
+                    useReal -> {
+                        val pos = i.toFloat() / (n - 1).coerceAtLeast(1) * (spec.size - 1)
+                        val lo = pos.toInt()
+                        val hi = (lo + 1).coerceAtMost(spec.size - 1)
+                        val fr = pos - lo
+                        val mixed = spec[lo] + (spec[hi] - spec[lo]) * fr
+                        val prev = if (lo > 0) spec[lo - 1] else mixed
+                        val nb = (prev + mixed * 2f + spec[hi]) / 4f
+                        (0.10f + 0.90f * nb).coerceIn(0.08f, 1f)
+                    }
+                    active -> 0.12f + 0.18f * abs(sin(phase.floatValue * 6.2832f + i * 0.56f))
+                    loading -> (0.18f + 0.5f * abs(sin(phase.floatValue * 6.2832f * 2f - i * 0.35f))).coerceIn(0.08f, 0.8f)
+                    else -> base * 0.55f
                 }
-                active -> 0.12f + 0.18f * abs(sin(phase * 6.2832f + i * 0.56f))
-                loading -> (0.18f + 0.5f * abs(sin(phase * 6.2832f * 2f - i * 0.35f))).coerceIn(0.08f, 0.8f)
-                else -> base * 0.55f
+                val h = (size.height * v).coerceAtLeast(bw)
+                val x = i * gap + (gap - bw) / 2f
+                drawRoundRect(
+                    brush = if (active || loading) brush else dimBrush,
+                    topLeft = Offset(x, (size.height - h) / 2f),
+                    size = Size(bw, h),
+                    cornerRadius = CornerRadius(bw / 2f),
+                    alpha = if (active || loading) 1f else 0.7f,
+                )
             }
-            val h = (size.height * v).coerceAtLeast(bw)
-            val x = i * gap + (gap - bw) / 2f
-            drawRoundRect(
-                brush = if (active || loading) brush else dimBrush,
-                topLeft = Offset(x, (size.height - h) / 2f),
-                size = Size(bw, h),
-                cornerRadius = CornerRadius(bw / 2f),
-                alpha = if (active || loading) 1f else 0.7f,
-            )
         }
-    }
+    })
 }
 
 /** 音量条（触控/拖动） */

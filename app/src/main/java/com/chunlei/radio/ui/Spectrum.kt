@@ -28,6 +28,7 @@ fun rememberLiveSpectrum(active: Boolean): State<List<Float>> {
     val state = remember { mutableStateOf(List(SPECTRUM_BINS) { 0f }) }
     LaunchedEffect(active) {
         val arr = FloatArray(SPECTRUM_BINS)
+        AudioSpectrum.setActive(active)
         if (!active) {
             var cur = state.value
             var guard = 0
@@ -43,7 +44,7 @@ fun rememberLiveSpectrum(active: Boolean): State<List<Float>> {
         while (isActive) {
             AudioSpectrum.read(arr)
             state.value = List(SPECTRUM_BINS) { i -> arr[i] }
-            delay(33)
+            delay(66) // 15fps：频谱观感够顺滑，重绘与主线程唤醒次数约为原来的 1/2
         }
     }
     return state
