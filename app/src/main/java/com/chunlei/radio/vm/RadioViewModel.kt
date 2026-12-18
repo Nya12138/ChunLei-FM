@@ -146,6 +146,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var cands: List<String> = emptyList()
     private var candIdx = 0
     private var pendingStation: Station? = null
+    /** 启动时自动续播上次电台（连接上服务后触发） */
+    private var autoPlayPending = false
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
     private var watchdog: Job? = null
@@ -172,22 +174,44 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         worldLoc = worldGeo.fromGeo(store.geo, db.provinces.map { it.id }.toSet())
-        // 不再内置电台：先把本地的 RoamDial 名称清单读进内存，列表才有内容
-        GlobalCatalog.loadCache(application)
-        StreamStore.load(application)
-        refresh()
-        restoreLast()
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
         RadioBridge.onToggle = { togglePower() }
         LauncherIcons.sync(app, store.theme)
-        autoLocateByIpOnFirstLaunch()
-        // 本地还没有清单（首次安装）→ 后台拉一次；有清单就直接用，不打扰
-        if (!GlobalCatalog.isLoaded) {
-            viewModelScope.launch {
-                runCatching { GlobalCatalog.refresh(application) }
-                refresh()
+
+        // 重活（读 5MB 目录清单 / 建 5 万台列表）放后台线程，首帧立即显示，实现秒开
+        viewModelScope.launch(Dispatchers.Default) {
+            GlobalCatalog.loadCache(application)
+            StreamStore.load(application)
+            refresh()
+            withContext(Dispatchers.Main) {
+                restoreLast()
+                maybeAutoPlay()
+                autoLocateByIpOnFirstLaunch()
+                // 本地还没有清单（首次安装）→ 后台拉一次；有清单就直接用，不打扰
+                if (!GlobalCatalog.isLoaded) {
+                    viewModelScope.launch {
+                        runCatching { GlobalCatalog.refresh(application) }
+                        refresh()
+                    }
+                }
+            }
+        }
+    }
+
+    /** 启动续播：控制器已就绪且当前没有在播内容时才起播（服务已在播则直接接管，不打断） */
+    private fun maybeAutoPlay() {
+        if (!autoPlayPending) return
+        val c = controller ?: return
+        if (c.currentMediaItem != null) {
+            autoPlayPending = false
+            return
+        }
+        autoPlayPending = false
+        currentStation?.let { st ->
+            if (_ui.value.playback != Playback.PLAYING && _ui.value.playback != Playback.LOADING) {
+                play(st)
             }
         }
     }
@@ -337,6 +361,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val st = _ui.value.all.firstOrNull { it.id == store.last } ?: return
         currentStation = st
         _ui.update { it.copy(current = st) }
+        // 标记：服务连接后自动续播上次的电台
+        autoPlayPending = true
     }
 
     private fun station(id: String?): Station? = if (id == null) null else _ui.value.all.firstOrNull { it.id == id }
@@ -381,7 +407,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val p = pendingStation
                 if (p != null) {
                     pendingStation = null
+                    autoPlayPending = false
                     reallyPlay(p)
+                } else {
+                    // 打开软件自动播放上次的电台（若清单还没加载完，refresh 完成后会再次触发）
+                    maybeAutoPlay()
                 }
             } catch (e: Exception) {
                 _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "播放服务未就绪") }
