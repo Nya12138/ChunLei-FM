@@ -99,6 +99,9 @@ class PlaybackService : MediaSessionService() {
     /** 通知 / 灵动岛 / 锁屏控制台里的「收藏」按钮：自定义会话命令 */
     private val favCommand = SessionCommand("com.chunlei.radio.action.FAV", Bundle.EMPTY)
 
+    /** vivo 原子岛 / 原子随身听 的收藏动作（vivo 媒体组件固定 action 名） */
+    private val vivoFavCommand = SessionCommand("cn.wenyu.bodian.media.favorite", Bundle.EMPTY)
+
     /** 通知 / 灵动岛 / 锁屏上的三个按钮：上一台、收藏（实心/空心随收藏状态）、下一台 */
     private fun buildButtons(fav: Boolean): List<CommandButton> = listOf(
         CommandButton.Builder()
@@ -125,6 +128,7 @@ class PlaybackService : MediaSessionService() {
         ): MediaSession.ConnectionResult {
             val cmds = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                 .add(favCommand)
+                .add(vivoFavCommand)
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(cmds)
@@ -138,7 +142,9 @@ class PlaybackService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
-            if (customCommand.customAction == favCommand.customAction) {
+            if (customCommand.customAction == favCommand.customAction ||
+                customCommand.customAction == vivoFavCommand.customAction
+            ) {
                 RadioBridge.handleAction(this@PlaybackService, RadioBridge.ACTION_FAV)
                 return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
             }

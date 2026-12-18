@@ -980,7 +980,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun toggleFav(id: String) {
         if (store.favs.contains(id)) store.favs.remove(id) else store.favs.add(id)
         store.save()
-        refresh()
+        // 只更新收藏集合，不重建全量列表（refresh() 会重建 5 万台对象，太慢）
+        _ui.update { it.copy(favs = store.favs.toSet()) }
         // 通知栏 / 灵动岛 / 锁屏的心形按钮跟随收藏状态
         PlaybackService.refreshFavButton()
     }
