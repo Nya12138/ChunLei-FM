@@ -202,10 +202,7 @@ private fun SignalHero(
                     Box(Modifier.clip(RoundedCornerShape(4.dp)).background(theme.ink).padding(horizontal = 7.dp, vertical = 3.dp)) {
                         Text(if (hasFreq) band.uppercase() else "RADIO", color = theme.highlight, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, maxLines = 1)
                     }
-                    Text(
-                        if (playing) "ON AIR · 正在播放" + if (state.streamInfo.isNotEmpty()) " · ${state.streamInfo}" else "" else status,
-                        color = theme.muted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1,
-                    )
+                    Text(if (playing) "ON AIR · 正在播放" else status, color = theme.muted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
                 if (hasFreq) {
                     Text(
@@ -286,11 +283,7 @@ private fun HaloHero(
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 34.dp)) {
                 Box(Modifier.clip(RoundedCornerShape(50)).border(1.dp, theme.accent.copy(alpha = 0.45f), RoundedCornerShape(50)).padding(horizontal = 9.dp, vertical = 3.dp)) {
-                    Text(
-                        (if (hasFreq) "$band · ${if (playing) "正在播放" else status}" else (if (playing) "正在播放" else status)) +
-                            if (playing && state.streamInfo.isNotEmpty()) " · ${state.streamInfo}" else "",
-                        color = Color(0xFF8FB4FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp, maxLines = 1,
-                    )
+                    Text(if (hasFreq) "$band · ${if (playing) "正在播放" else status}" else (if (playing) "正在播放" else status), color = Color(0xFF8FB4FF), fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp, maxLines = 1)
                 }
                 if (hasFreq) {
                     Text(freq, color = theme.ink, fontSize = 54.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.5).sp, lineHeight = 60.sp, maxLines = 1, modifier = Modifier.padding(top = 6.dp).clickable(onClick = onFreq))

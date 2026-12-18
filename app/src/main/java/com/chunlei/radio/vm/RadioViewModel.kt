@@ -12,7 +12,6 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.Tracks
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -126,8 +125,6 @@ data class UiState(
     val world: WorldLoc? = null,
     /** 全球电台页状态（搜索 / 分类 / 国家 / 结果 / 加载 / 正在解析） */
     val global: GlobalState = GlobalState(),
-    /** 当前流信息：如 "AAC 64kbps" / "MP3 128kbps"，未知为空串 */
-    val streamInfo: String = "",
     /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
@@ -240,29 +237,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 play(st)
             }
         }
-    }
-
-    /** 计算当前流的格式/码率文案：优先 ExoPlayer 真实 Format，缺省用地址推断 */
-    private fun updateStreamInfo(tracks: Tracks?) {
-        val url = cands.getOrNull(candIdx) ?: currentStation?.url.orEmpty()
-        var mime: String? = null
-        var br = 0
-        if (tracks != null) {
-            for (g in tracks.groups) {
-                if (g.type != C.TRACK_TYPE_AUDIO || g.length <= 0) continue
-                val f = runCatching { g.getTrackFormat(0) }.getOrNull() ?: continue
-                mime = f.sampleMimeType ?: f.codecs
-                if (f.bitrate > 0) br = f.bitrate
-                break
-            }
-        }
-        if (br <= 0) br = StreamProbe.guessBitrateFromUrl(url)
-        val codec = StreamProbe.codecLabel(mime, url)
-        val label = buildList {
-            if (codec.isNotEmpty()) add(codec)
-            if (br > 0) add("${br / 1000}kbps")
-        }.joinToString(" ")
-        _ui.update { if (it.streamInfo == label) it else it.copy(streamInfo = label) }
     }
 
     // ============================================================ 列表构建
@@ -493,10 +467,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        override fun onTracksChanged(tracks: Tracks) {
-            updateStreamInfo(tracks)
-        }
-
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _ui.update { st ->
                 when {
@@ -721,7 +691,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         candIdx = i
-        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i", streamInfo = "") }
+        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i") }
         val meta = buildMeta(st)
         val url = cands[i]
         viewModelScope.launch {
@@ -744,8 +714,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { s -> s.copy(playback = Playback.ERROR, playbackNote = "播放器调用失败") }
             }
             armWatchdog(playRun)
-            // 先按地址猜一份（tracks 回调到达后再用真实 Format 覆盖）
-            updateStreamInfo(null)
         }
     }
 

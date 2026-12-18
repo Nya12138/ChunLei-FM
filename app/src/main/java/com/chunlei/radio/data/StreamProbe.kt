@@ -82,26 +82,4 @@ object StreamProbe {
             runCatching { conn?.disconnect() }
         }
     }
-
-    /** 从地址猜码率（/64k.mp3、192k.aac、/320k、128kbps…），失败返回 0（bps） */
-    fun guessBitrateFromUrl(url: String): Int {
-        val m = Regex("(?i)(\\d{2,3})\\s*k(?:bps|b)?(?![a-z])").find(url) ?: return 0
-        val v = m.groupValues[1].toIntOrNull() ?: return 0
-        return if (v in 16..1024) v * 1000 else 0
-    }
-
-    fun codecLabel(mime: String?, url: String): String {
-        val m = mime?.lowercase().orEmpty()
-        return when {
-            m.contains("mpeg") && !m.contains("mp4") -> "MP3"
-            m.contains("aac") || m.contains("mp4a") || m.contains("audio/mp4") -> "AAC"
-            m.contains("flac") -> "FLAC"
-            m.contains("opus") -> "OPUS"
-            m.contains("ogg") -> "OGG"
-            m.contains("mpegurl") || url.contains(".m3u8", true) -> "HLS"
-            url.contains(".aac", true) && !url.contains(".m3u", true) -> "AAC"
-            url.contains(".mp3", true) -> "MP3"
-            else -> ""
-        }
-    }
 }
