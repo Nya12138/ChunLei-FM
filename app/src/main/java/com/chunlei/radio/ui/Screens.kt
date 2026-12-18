@@ -248,7 +248,7 @@ fun HomeHeader(
         when (theme.id) {
             ThemeId.INK -> {
                 val onAirStatus = when (state.playback) {
-                    Playback.PLAYING -> if (state.streamInfo.isNotEmpty()) "正在播放 · ${state.streamInfo}" else "正在播放"
+                    Playback.PLAYING -> "正在播放"
                     Playback.LOADING -> state.playbackNote.ifEmpty { "缓冲中…" }
                     Playback.PAUSED -> "已暂停"
                     Playback.ERROR -> "线路异常"
