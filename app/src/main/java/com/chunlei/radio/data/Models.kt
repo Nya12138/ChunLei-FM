@@ -87,6 +87,7 @@ data class SavedUi(
 object HomeChips {
     /** 固定集合外的可选分类 */
     val optional: List<Pair<String, String>> = linkedMapOf(
+        "prov" to "本省",
         "fav" to "收藏",
         "recent" to "历史",
         "cn" to "央广",
@@ -105,8 +106,8 @@ object HomeChips {
         "cat:misc" to "未分类",
     ).toList()
 
-    /** 默认显示：本地后紧跟收藏、历史，然后央广与常用分类（不含「本市」） */
-    val defaultEnabled: List<String> = listOf("fav", "recent", "cn", "cat:news", "cat:traffic", "cat:music")
+    /** 默认显示：「本省」（全省电台）后紧跟收藏、历史，然后央广与常用分类（不含「本市」） */
+    val defaultEnabled: List<String> = listOf("prov", "fav", "recent", "cn", "cat:news", "cat:traffic", "cat:music")
 
     /** 是否已被移除的旧选项（「本市」不再提供，老配置里要被过滤掉） */
     val removed: Set<String> = setOf("city")

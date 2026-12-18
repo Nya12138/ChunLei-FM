@@ -79,6 +79,7 @@ import com.chunlei.radio.ui.ExportSheet
 import com.chunlei.radio.ui.FreqSheet
 import com.chunlei.radio.ui.FavPage
 import com.chunlei.radio.ui.GlobalPage
+import com.chunlei.radio.ui.EqSheet
 import com.chunlei.radio.ui.HomeChipsSheet
 import com.chunlei.radio.ui.HomePage
 import com.chunlei.radio.ui.ImportSheet
@@ -154,6 +155,7 @@ private sealed interface Sheet {
     data object ImportM3u : Sheet
     data object ResetConfirm : Sheet
     data object Bluetooth : Sheet
+    data object Eq : Sheet
 }
 
 @Composable
@@ -213,6 +215,22 @@ fun AppRoot(vm: RadioViewModel) {
         vm.locate()
     }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    val filePickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val text = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { ins ->
+                    val bytes = ins.readBytes()
+                    String(bytes, 0, minOf(bytes.size, 512 * 1024), Charsets.UTF_8)
+                }
+            }.getOrNull()
+            if (text.isNullOrBlank()) {
+                toast = "读取文件失败或文件为空"
+            } else {
+                val n = vm.importM3u(text)
+                toast = if (n > 0) "已从文件导入 $n 个电台" else "文件里没有识别到电台地址"
+            }
+        }
+    }
     val ensureNotificationPermission: () -> Unit = {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -269,6 +287,7 @@ fun AppRoot(vm: RadioViewModel) {
                 srcLabel = vm.locSrcLabel(g.src),
                 city = cityOnly.sortedBy { it.name },
                 province = provStations.sortedBy { it.name },
+                provAll = provAll.sortedBy { it.name },
                 national = national,
                 others = others,
             )
@@ -351,6 +370,11 @@ fun AppRoot(vm: RadioViewModel) {
                 onImportM3u = { sheet = Sheet.ImportM3u },
                 onLocate = onLocate,
                 onPickProvince = { prov -> vm.setGeoManual(prov) },
+                onOpenEq = { sheet = Sheet.Eq },
+                onPickFile = {
+                    runCatching { filePickLauncher.launch(arrayOf("*/*")) }
+                        .onFailure { toast = "没有可用的文件选择器" }
+                },
                 onCopyQq = {
                     clipboard.setText(AnnotatedString("2512246855"))
                     toast = "已复制作者 QQ：2512246855"
@@ -399,8 +423,6 @@ fun AppRoot(vm: RadioViewModel) {
                         )
                         "custom" -> CustomPage(
                             theme = theme, state = state, vm = vm, list = customList,
-                            onAdd = { sheet = Sheet.Editor(null) },
-                            onImport = { sheet = Sheet.ImportM3u },
                             onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
                         )
                         else -> ManagePage(
@@ -411,6 +433,13 @@ fun AppRoot(vm: RadioViewModel) {
                             onResetLib = { sheet = Sheet.ResetConfirm },
                             onBluetooth = { sheet = Sheet.Bluetooth },
                             onToggleIsland = { vm.setIsland(it) },
+                            onOpenEq = { sheet = Sheet.Eq },
+                            onAddByLink = { sheet = Sheet.Editor(null) },
+                            onPickFile = {
+                                runCatching { filePickLauncher.launch(arrayOf("*/*")) }
+                                    .onFailure { toast = "没有可用的文件选择器" }
+                            },
+                            onImportM3u = { sheet = Sheet.ImportM3u },
                             onCopyQq = {
                                 clipboard.setText(AnnotatedString("2512246855"))
                                 toast = "已复制作者 QQ：2512246855"
@@ -459,6 +488,7 @@ fun AppRoot(vm: RadioViewModel) {
                     Sheet.Import -> ImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onPaste = { clipboard.getText()?.text })
                     Sheet.ImportM3u -> M3uImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Bluetooth -> BluetoothSyncSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
+                    Sheet.Eq -> EqSheet(theme, state, vm, onDismiss = { sheet = null })
                     Sheet.ResetConfirm -> ConfirmSheet(
                         theme, "恢复初始电台库",
                         "会清空收藏、预设、隐藏 / 删除、自定义电台以及所有线路修改和失效记录，且无法撤销。",

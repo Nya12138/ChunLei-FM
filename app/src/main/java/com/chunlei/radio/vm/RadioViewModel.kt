@@ -9,8 +9,10 @@ import android.os.Looper
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Tracks
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
@@ -33,6 +35,7 @@ import com.chunlei.radio.data.RadioStore
 import com.chunlei.radio.data.RoamDialApi
 import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
+import com.chunlei.radio.data.StreamProbe
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StreamStore
@@ -41,6 +44,7 @@ import com.chunlei.radio.data.WorldGeo
 import com.chunlei.radio.data.WorldLoc
 import com.chunlei.radio.geo.GeoLocator
 import com.chunlei.radio.player.PlaybackService
+import com.chunlei.radio.player.AudioEq
 import com.chunlei.radio.player.RadioBridge
 import com.chunlei.radio.probe.LinkProbe
 import com.chunlei.radio.theme.LauncherIcons
@@ -122,6 +126,12 @@ data class UiState(
     val world: WorldLoc? = null,
     /** 全球电台页状态（搜索 / 分类 / 国家 / 结果 / 加载 / 正在解析） */
     val global: GlobalState = GlobalState(),
+    /** 当前流信息：如 "AAC 64kbps" / "MP3 128kbps"，未知为空串 */
+    val streamInfo: String = "",
+    /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
+    val eqEnabled: Boolean = false,
+    val eqPreset: Int = 0,
+    val eqBands: List<Int> = listOf(0, 0, 0, 0, 0),
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -179,6 +189,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
         RadioBridge.isFav = { currentStation?.let { store.favs.contains(it.id) } == true }
         RadioBridge.onToggle = { togglePower() }
+        runCatching {
+            _ui.update {
+                it.copy(
+                    eqEnabled = AudioEq.isEnabled(application),
+                    eqPreset = AudioEq.preset(application),
+                    eqBands = AudioEq.bands(application).toList(),
+                )
+            }
+        }
 
         // 重活（读 5MB 目录清单 / 建 5 万台列表）放后台线程，首帧立即显示，实现秒开
         viewModelScope.launch(Dispatchers.Default) {
@@ -221,6 +240,29 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 play(st)
             }
         }
+    }
+
+    /** 计算当前流的格式/码率文案：优先 ExoPlayer 真实 Format，缺省用地址推断 */
+    private fun updateStreamInfo(tracks: Tracks?) {
+        val url = cands.getOrNull(candIdx) ?: currentStation?.url.orEmpty()
+        var mime: String? = null
+        var br = 0
+        if (tracks != null) {
+            for (g in tracks.groups) {
+                if (g.type != C.TRACK_TYPE_AUDIO || g.length <= 0) continue
+                val f = runCatching { g.getTrackFormat(0) }.getOrNull() ?: continue
+                mime = f.sampleMimeType ?: f.codecs
+                if (f.bitrate > 0) br = f.bitrate
+                break
+            }
+        }
+        if (br <= 0) br = StreamProbe.guessBitrateFromUrl(url)
+        val codec = StreamProbe.codecLabel(mime, url)
+        val label = buildList {
+            if (codec.isNotEmpty()) add(codec)
+            if (br > 0) add("${br / 1000}kbps")
+        }.joinToString(" ")
+        _ui.update { if (it.streamInfo == label) it else it.copy(streamInfo = label) }
     }
 
     // ============================================================ 列表构建
@@ -451,6 +493,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+        override fun onTracksChanged(tracks: Tracks) {
+            updateStreamInfo(tracks)
+        }
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             _ui.update { st ->
                 when {
@@ -675,22 +721,32 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         candIdx = i
-        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i") }
+        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i", streamInfo = "") }
         val meta = buildMeta(st)
-        val item = MediaItem.Builder()
-            .setUri(cands[i])
-            .setMediaId(st.id)
-            .setMediaMetadata(meta)
-            .build()
-        runCatching {
-            c.setMediaItem(item)
-            c.prepare()
-            c.play()
-            c.volume = _ui.value.volume
-        }.onFailure {
-            _ui.update { s -> s.copy(playback = Playback.ERROR, playbackNote = "播放器调用失败") }
+        val url = cands[i]
+        viewModelScope.launch {
+            // 标准后缀立即返回；无扩展名直播流（如 /01、/320k）探测一次真实格式再起播
+            val mime = StreamProbe.resolveMime(url)
+            if (currentStation?.id != st.id || candIdx != i) return@launch
+            val cc = controller ?: return@launch
+            val item = MediaItem.Builder()
+                .setUri(url)
+                .setMediaId(st.id)
+                .setMediaMetadata(meta)
+                .apply { if (mime != null) setMimeType(mime) }
+                .build()
+            runCatching {
+                cc.setMediaItem(item)
+                cc.prepare()
+                cc.play()
+                cc.volume = _ui.value.volume
+            }.onFailure {
+                _ui.update { s -> s.copy(playback = Playback.ERROR, playbackNote = "播放器调用失败") }
+            }
+            armWatchdog(playRun)
+            // 先按地址猜一份（tracks 回调到达后再用真实 Format 覆盖）
+            updateStreamInfo(null)
         }
-        armWatchdog(playRun)
     }
 
     /** 播放项元数据：标题/副标题 + 通知与控制台需要的扩展字段（波段、频率、当前主题） */
@@ -709,6 +765,32 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         })
         .build()
 
+
+    // ============================================================ 均衡器（EQ）
+
+    fun setEqEnabled(v: Boolean) {
+        AudioEq.setEnabled(application, v)
+        _ui.update { it.copy(eqEnabled = v) }
+        PlaybackService.applyEq()
+    }
+
+    fun setEqPreset(idx: Int) {
+        AudioEq.setPreset(application, idx)
+        _ui.update { it.copy(eqPreset = idx.coerceIn(0, AudioEq.PRESETS.lastIndex), eqBands = AudioEq.bands(application).toList(), eqEnabled = true) }
+        AudioEq.setEnabled(application, true)
+        PlaybackService.applyEq()
+    }
+
+    fun setEqBand(index: Int, db: Int) {
+        val cur = _ui.value.eqBands.toMutableList()
+        if (index !in cur.indices) return
+        cur[index] = db.coerceIn(-12, 12)
+        val arr = cur.toIntArray()
+        AudioEq.setBands(application, arr)
+        if (!_ui.value.eqEnabled) AudioEq.setEnabled(application, true)
+        _ui.update { it.copy(eqBands = cur.toList(), eqPreset = AudioEq.CUSTOM, eqEnabled = true) }
+        PlaybackService.applyEq()
+    }
 
     /** 灵动岛 / 胶囊兼容开关：切换系统 MediaStyle 通知，立即生效 */
     fun setIsland(v: Boolean) {
@@ -1238,21 +1320,46 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 自定义批量导入（M3U）
 
-    /** 解析 M3U/M3U8 文本：#EXTINF 行取名称，下一行非 # 开头的为地址 */
+    /**
+     * 解析自定义源文本（多格式）：
+     *  - M3U/M3U8：#EXTINF 行取名称，下一行取地址
+     *  - 每行「名称,地址」/「名称，地址」/「名称|地址」/「名称\t地址」（名称可为中文、可带括号）
+     *  - 只贴地址：自动用域名当名称
+     * 地址支持 mp3 / aac / m3u8 / 无扩展名直播流等任意 http(s) 形式
+     */
     fun parseM3u(text: String): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
+        val seen = HashSet<String>()
         var pendingName: String? = null
-        for (raw in text.split('\n')) {
-            val line = raw.trim()
-            if (line.isEmpty()) continue
-            if (line.startsWith("#EXTINF")) {
-                pendingName = line.substringAfter(',', "").trim().ifEmpty { "未命名电台" }
-            } else if (!line.startsWith("#")) {
-                if (line.startsWith("http://") || line.startsWith("https://")) {
-                    out.add((pendingName ?: "未命名电台").take(30) to line)
-                    pendingName = null
-                }
+        var unnamed = 0
+        for (raw in text.replace("\r", "").replace("\r\n", "\n").split('\n')) {
+            val line0 = raw.trim().trim('"', '\'', '「', '」')
+            if (line0.isEmpty()) continue
+            if (line0.startsWith("#EXTINF")) {
+                pendingName = line0.substringAfter(',', "").trim().trim('"').ifEmpty { null }
+                continue
             }
+            if (line0.startsWith("#")) continue
+            // 定位地址起点
+            val iHttp = line0.indexOf("http://").takeIf { it >= 0 }
+                ?: line0.indexOf("https://").takeIf { it >= 0 } ?: -1
+            if (iHttp < 0) continue
+            var url = line0.substring(iHttp)
+            // 地址遇到空白 / 中文逗号 / 右括号即截断（防止行尾带说明）
+            val cut = url.indexOfFirst { it == ' ' || it == '\t' || it == '，' || it == '）' || it == ')' || it == '】' }
+            if (cut > 0) url = url.substring(0, cut)
+            url = url.trimEnd(',', '，', ';', '；', '|', '"', '\'')
+            if (!url.startsWith("http://") && !url.startsWith("https://")) continue
+            var namePart = line0.substring(0, iHttp).trim()
+            namePart = namePart.trimEnd(',', '，', '|', ':', '：', '-', '—', '—', '。', '.', ' ')
+            val name = namePart.ifBlank { pendingName } ?: run {
+                unnamed++
+                val host = url.substringAfter("://").substringBefore('/').substringBefore(':')
+                host.ifBlank { "电台$unnamed" }
+            }
+            pendingName = null
+            val key = url
+            if (seen.add(key)) out.add(name.take(40) to url)
         }
         return out
     }
@@ -2033,7 +2140,25 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 备份 / 恢复
 
-    fun exportJson(): String = store.toJson().toString(1)
+    fun exportJson(customOnly: Boolean = false): String {
+        val o = store.toJson()
+        if (customOnly) runCatching { o.put("syncScope", "custom") }
+        return o.toString(1)
+    }
+
+    /** 蓝牙同步接收：payload 标记 syncScope=custom 时只合并自定义电台，否则按整库备份导入 */
+    fun importSyncJson(text: String): Boolean {
+        val scope = runCatching { JSONObject(text).optString("syncScope") }.getOrDefault("")
+        if (scope == "custom") {
+            val n = store.mergeCustom(text)
+            if (n > 0) {
+                messages.tryEmit("已合并 $n 个自定义电台")
+                refresh()
+            }
+            return n >= 0 && text.isNotBlank()
+        }
+        return importJson(text)
+    }
 
     fun importJson(text: String): Boolean {
         val ok = store.importJson(text)
