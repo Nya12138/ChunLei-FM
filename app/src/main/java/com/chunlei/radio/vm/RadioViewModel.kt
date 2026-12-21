@@ -956,12 +956,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 var added = false
                 for (q in queries) {
                     if (added) break
-                    val list = RadioBrowserApi.search(q, cc, "", 12)
-                        .ifEmpty { if (cc.isNotEmpty()) RadioBrowserApi.search(q, "", "", 12) else emptyList() }
+                    val list = RadioBrowserApi.search(q, cc, "", 25)
+                        .ifEmpty { if (cc.isNotEmpty()) RadioBrowserApi.search(q, "", "", 25) else emptyList() }
                     val matched = list.filter { g ->
                         val n = norm(g.name)
                         n.isNotEmpty() && base.isNotEmpty() && (n.contains(base) || base.contains(n))
-                    }.take(3)
+                    }.take(8)
                     for (g in matched) {
                         if (g.urlResolved.startsWith("http") && out.add(g.urlResolved.trim())) added = true
                     }
@@ -978,7 +978,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         val nn = norm(n)
                         nn.isNotEmpty() && base.isNotEmpty() && (nn == base || nn.contains(base) || base.contains(nn))
                     }
-                    matched.sortedByDescending { norm(it.first) == base }.take(3)
+                    matched.sortedByDescending { norm(it.first) == base }.take(8)
                         .forEach { (_, u) -> if (u.startsWith("http")) out.add(u.trim()) }
                 }
             }
@@ -1011,7 +1011,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val matched = list.filter { g ->
                     val n = norm(g.name)
                     n.isNotEmpty() && base.isNotEmpty() && (n.contains(base) || base.contains(n))
-                }.take(3)
+                }.take(8)
                 if (matched.isEmpty()) continue
                 for (g in matched) {
                     val streams = runCatching { RoamDialApi.streams(g.id) }.getOrNull().orEmpty()
@@ -2064,9 +2064,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
 
                 if (okUrl != null) {
-                    applyReconfiguredUrl(st, okUrl, rest.take(3))
+                    applyReconfiguredUrl(st, okUrl, rest.take(16))
                     // 顺带把新地址写进本地链接库，之后播放直接用
-                    runCatching { StreamStore.put(application, "cn:" + st.id, okUrl, rest.take(3)) }
+                    runCatching { StreamStore.put(application, "cn:" + st.id, okUrl, rest.take(16)) }
                     store.dead.remove(st.id)
                     store.hidden.remove(st.id)
                     store.deadIgnored.remove(st.id)
