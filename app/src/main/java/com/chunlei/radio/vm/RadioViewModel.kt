@@ -392,7 +392,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (s.url.startsWith("http")) urls.add(s.url)
                 s.alts.forEach { if (it.startsWith("http")) urls.add(it) }
             }
-            val clean = urls.distinct().take(6)
+            val clean = urls.distinct().take(16)
             val newMain = if (clean.isEmpty()) main else main.copy(
                 url = clean.first(),
                 alts = clean.drop(1).ifEmpty { main.alts },
@@ -716,7 +716,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val cached = StreamStore.get(application, key)
             if (cached != null) {
                 val list = (listOf(cached.url) + cached.alts + st.candidates).distinct()
-                    .filter { it.startsWith("http") }.take(6)
+                    .filter { it.startsWith("http") }.take(16)
                 cands = list.ifEmpty { st.candidates }
             } else {
                 cands = st.candidates
@@ -889,7 +889,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val all = (listOf(cur.url) + cur.alts).map { it.trim() }.filter { it.startsWith("http") }.distinct()
         if (u !in all) return
         if (cur.url == u) return
-        val newAlts = all.filter { it != u }.take(6)
+        val newAlts = all.filter { it != u }.take(16)
         writeStationSources(cur, u, newAlts)
         bufferStrikes.remove(cur.id)
         bufferWatch?.cancel()
@@ -914,7 +914,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             messages.tryEmit("这个源已经在列表里了")
             return
         }
-        writeStationSources(cur, cur.url, (all - cur.url + u).take(6), manual = true)
+        writeStationSources(cur, cur.url, (all - cur.url + u).take(16), manual = true)
         refresh()
         messages.tryEmit("已添加源（可在列表里设为主源）")
     }
@@ -922,7 +922,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 重新获取多个源（挂起版，供线路弹层等待后刷新列表）。
      * 复用「自动换源」同一套 fetchFreshUrls（全球台按目录 id 直取，其余按台名查 RoamDial），
-     * 能拿到全部候选流地址；探测选出可用主源，其余存为备用，最多 6 个。
+     * 能拿到全部候选流地址；探测选出可用主源，其余存为备用，最多 16 个。
      */
     /**
      * 获取多个源（多渠道，按优先级）：
@@ -932,7 +932,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  渠道 2.6 CCSH/IPTV（每日更新 live.m3u，只取音频类 CDN：喜马拉雅 xmcdn、satellitepull、qtfm 等）
      *  渠道 3 RoamDial：合并同台多条记录的全部 streams
      *  渠道 4 本台已有候选 + StreamStore 缓存兜底
-     * 去重后最多 6 条。
+     * 去重后最多 16 条。
      */
     private suspend fun fetchMultiSources(st: Station): List<String> {
         val out = LinkedHashSet<String>()
@@ -1025,7 +1025,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
         // 渠道 4：已有候选兜底
         st.candidates.forEach { out.add(it.trim()) }
-        return out.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().take(6)
+        return out.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().take(16)
     }
 
     /** 并发测速：按 (可用优先, 延迟升序) 排序；Triple(url, ok, ms) */
@@ -1053,7 +1053,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val best = ranked.firstOrNull { it.second } ?: ranked.first()
         val ordered = ranked.map { it.first }
         val primary = best.first
-        val alts = ordered.filter { it != primary }.take(6)
+        val alts = ordered.filter { it != primary }.take(16)
         writeStationSources(target, primary, alts, manual = false, syncAt = System.currentTimeMillis(), syncFrom = "多源测速")
         bufferStrikes.remove(target.id)
         bufferWatch?.cancel()
@@ -1081,7 +1081,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val best = ranked.firstOrNull { it.second } ?: ranked.first()
             val ordered = ranked.map { it.first }
             val primary = best.first
-            val alts = ordered.filter { it != primary }.take(6)
+            val alts = ordered.filter { it != primary }.take(16)
             val cur = station(st.id) ?: st
             writeStationSources(cur, primary, alts, manual = false, syncAt = System.currentTimeMillis(), syncFrom = "自动测速")
             refresh()
