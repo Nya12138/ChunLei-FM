@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +53,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
@@ -608,8 +611,12 @@ fun StationRowThemed(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                    if (playing) EqMini(listOf(theme.accent, theme.accent2), height = 13.dp)
-                    else Text(((index + 1).toString()).padStart(2, '0'), color = Color(0xFF5E6878), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    val logo = rememberStationLogo(st.name)
+                    when {
+                        logo != null -> Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)))
+                        playing -> EqMini(listOf(theme.accent, theme.accent2), height = 13.dp)
+                        else -> Text(((index + 1).toString()).padStart(2, '0'), color = Color(0xFF5E6878), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
                 }
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -643,7 +650,12 @@ fun StationRowThemed(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(tileBrush(theme, abs(st.id.hashCode()))), contentAlignment = Alignment.Center) {
-                    Text(st.name.take(1), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                    val logo = rememberStationLogo(st.name)
+                    if (logo != null) {
+                        Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp))
+                    } else {
+                        Text(st.name.take(1), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                    }
                 }
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -671,10 +683,16 @@ fun StationRowThemed(
                     .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    ((index + 1).toString()).padStart(2, '0'), color = if (playing) theme.highlight else Color(0xFF8C8574),
-                    fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(24.dp),
-                )
+                val rowLogo = rememberStationLogo(st.name)
+                if (rowLogo != null) {
+                    Image(rowLogo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)))
+                    Spacer(Modifier.width(4.dp))
+                } else {
+                    Text(
+                        ((index + 1).toString()).padStart(2, '0'), color = if (playing) theme.highlight else Color(0xFF8C8574),
+                        fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(24.dp),
+                    )
+                }
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(st.name, color = if (playing) Color.White else theme.ink, fontSize = 14.5.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
