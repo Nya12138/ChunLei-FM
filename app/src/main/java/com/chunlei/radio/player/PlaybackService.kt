@@ -42,6 +42,7 @@ class PlaybackService : MediaSessionService() {
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var themedPlayer: CarControlPlayer? = null
+    private var nudgePlayer: NudgePlayer? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -95,12 +96,15 @@ class PlaybackService : MediaSessionService() {
         // 方向盘 / 蓝牙按键：把 next/prev 命令接管成「切台」
         val carPlayer = CarControlPlayer(this, p)
         themedPlayer = carPlayer
+        // 原子岛触发用：只对会话层伪装 PAUSED→PLAYING，不真正暂停底层音频
+        val np = NudgePlayer(carPlayer)
+        nudgePlayer = np
 
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        mediaSession = MediaSession.Builder(this, carPlayer)
+        mediaSession = MediaSession.Builder(this, np)
             .setSessionActivity(openApp)
             .setCallback(sessionCallback)
             .build()
@@ -197,6 +201,8 @@ class PlaybackService : MediaSessionService() {
         inst = null
         RadioBridge.player = null
         runCatching { AudioEqController.release() }
+        runCatching { nudgePlayer?.dispose() }
+        nudgePlayer = null
         mediaSession?.let { s ->
             s.player.release()
             s.release()
@@ -234,6 +240,16 @@ class PlaybackService : MediaSessionService() {
         /** 均衡器设置变化后立即应用 */
         fun applyEq() {
             runCatching { inst?.let { AudioEqController.apply(it) } }
+        }
+
+        /** 退后台时触发原子岛：仅会话层短暂 PAUSED→PLAYING（底层音频不中断） */
+        fun nudgeIsland() {
+            runCatching { inst?.nudgePlayer?.startNudge(1200L) }
+        }
+
+        /** 回到前台：立即恢复会话层为 PLAYING */
+        fun cancelIslandNudge() {
+            runCatching { inst?.nudgePlayer?.cancelNudge() }
         }
     }
 }
@@ -281,6 +297,85 @@ private class CarControlPlayer(private val context: Context, player: Player) : F
     }
 }
 
+
+/**
+ * 原子岛触发包装：@Volatile fakePaused=true 时仅对 MediaSession/控制器/通知 报告 PAUSED，
+ * 底层 ExoPlayer 的音频继续播放（不静音），恢复后报告 PLAYING。
+ * 自己维护监听器列表，状态翻转时手动派发 onPlaybackStateChanged / onIsPlayingChanged / onPlayWhenReadyChanged。
+ */
+@OptIn(UnstableApi::class)
+private class NudgePlayer(player: Player) : ForwardingPlayer(player) {
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val singleListeners = java.util.concurrent.CopyOnWriteArrayList<Player.Listener>()
+
+    @Volatile
+    private var fakePaused = false
+    @Volatile
+    private var cancelled = false
+
+    private val restoreRunnable = Runnable {
+        if (!cancelled && fakePaused) {
+            fakePaused = false
+            emitState()
+        }
+    }
+
+    override fun addListener(listener: Player.Listener) {
+        if (!singleListeners.contains(listener)) singleListeners.add(listener)
+        super.addListener(listener)
+    }
+
+    override fun removeListener(listener: Player.Listener) {
+        singleListeners.remove(listener)
+        super.removeListener(listener)
+    }
+
+    override fun isPlaying(): Boolean = if (fakePaused) false else super.isPlaying()
+
+    override fun getPlayWhenReady(): Boolean = if (fakePaused) false else super.getPlayWhenReady()
+
+    override fun getPlaybackState(): Int {
+        if (!fakePaused) return super.getPlaybackState()
+        val s = super.getPlaybackState()
+        return if (s == Player.STATE_BUFFERING || s == Player.STATE_IDLE || s == Player.STATE_ENDED) s else Player.STATE_READY
+    }
+
+    fun startNudge(ms: Long) {
+        if (cancelled || fakePaused) return
+        if (!super.isPlaying()) return
+        fakePaused = true
+        emitState()
+        mainHandler.removeCallbacks(restoreRunnable)
+        mainHandler.postDelayed(restoreRunnable, ms)
+    }
+
+    fun cancelNudge() {
+        mainHandler.removeCallbacks(restoreRunnable)
+        if (fakePaused && !cancelled) {
+            fakePaused = false
+            emitState()
+        }
+    }
+
+    fun dispose() {
+        cancelled = true
+        cancelNudge()
+        mainHandler.removeCallbacksAndMessages(null)
+    }
+
+    private fun emitState() {
+        val state = getPlaybackState()
+        val playing = isPlaying()
+        val pwr = getPlayWhenReady()
+        for (l in singleListeners.toList()) {
+            runCatching {
+                l.onPlaybackStateChanged(state)
+                l.onIsPlayingChanged(playing)
+                l.onPlayWhenReadyChanged(pwr, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)
+            }
+        }
+    }
+}
 
 /**
  * 转发 [DefaultMediaNotificationProvider]（系统 MediaStyle 通知），仅补一个 FLAG_ONGOING_EVENT 标记。
