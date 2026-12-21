@@ -80,6 +80,7 @@ import com.chunlei.radio.ui.FreqSheet
 import com.chunlei.radio.ui.FavPage
 import com.chunlei.radio.ui.GlobalPage
 import com.chunlei.radio.ui.EqSheet
+import com.chunlei.radio.ui.LinesSheet
 import com.chunlei.radio.ui.HomeChipsSheet
 import com.chunlei.radio.ui.HomePage
 import com.chunlei.radio.ui.ImportSheet
@@ -156,6 +157,7 @@ private sealed interface Sheet {
     data object ResetConfirm : Sheet
     data object Bluetooth : Sheet
     data object Eq : Sheet
+    data class Lines(val st: Station) : Sheet
 }
 
 @Composable
@@ -392,6 +394,7 @@ fun AppRoot(vm: RadioViewModel) {
                             onOpenFav = { tab = "fav" },
                             onOpenRecent = { tab = "fav" },
                             onCustomizeChips = { sheet = Sheet.HomeChipsEdit },
+                            onOpenLines = { sheet = Sheet.Lines(it) },
                             onLocate = onLocate,
                             onPickProvince = { prov -> vm.setGeoManual(prov) },
                             onOpenAll = { tab = "all" },
@@ -478,6 +481,7 @@ fun AppRoot(vm: RadioViewModel) {
                         onEditFreq = { sheet = Sheet.Freq(it) },
                         onToast = { toast = it },
                         onCopy = { clipboard.setText(AnnotatedString(it)) },
+                        onLines = { sheet = Sheet.Lines(it) },
                     )
                     is Sheet.Editor -> EditorSheet(theme, vm, state, s.target, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Preset -> PresetSheet(theme, vm, state, s.st, onDismiss = { sheet = null })
@@ -489,6 +493,7 @@ fun AppRoot(vm: RadioViewModel) {
                     Sheet.ImportM3u -> M3uImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Bluetooth -> BluetoothSyncSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Eq -> EqSheet(theme, state, vm, onDismiss = { sheet = null })
+                    is Sheet.Lines -> LinesSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.ResetConfirm -> ConfirmSheet(
                         theme, "恢复初始电台库",
                         "会清空收藏、预设、隐藏 / 删除、自定义电台以及所有线路修改和失效记录，且无法撤销。",

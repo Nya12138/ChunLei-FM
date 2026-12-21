@@ -88,7 +88,7 @@ object StreamSync {
             )
             .map { it.url }
             .distinct()
-            .take(4)
+            .take(6)
         if (urls.isEmpty()) return null
         return best.name to urls
     }
@@ -164,7 +164,8 @@ object StreamSync {
         val clean = urls.distinct()
         val changed = writeBack(store, st, clean.first(), clean.drop(1), System.currentTimeMillis(), rdName)
         store.save()
-        if (changed) "已同步「${st.name}」→ ${clean.first()}（已保存到本地）" else "「${st.name}」线路已是最新"
+        if (changed) "已获取 ${clean.size} 个源并保存（主源：${clean.first().take(48)}）"
+        else "已获取 ${clean.size} 个源，与本地一致（已是最新）"
     }
 
     /**
