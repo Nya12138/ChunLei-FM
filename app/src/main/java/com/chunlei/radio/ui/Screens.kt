@@ -101,7 +101,7 @@ fun tagsOf(st: Station, state: UiState): List<Pair<String, Color>> {
     val out = ArrayList<Pair<String, Color>>()
     if (st.id in state.dead) out.add("失效" to Color(0xFFE5484D))
     if (st.custom) out.add("自定义" to Color(0xFF16A874))
-    if (st.edited) out.add("已改源" to Color(0xFF8E6BFF))
+    if (st.edited) out.add("已自定义" to Color(0xFF8E6BFF))
     return out
 }
 
@@ -346,6 +346,7 @@ fun HomePage(
     onOpenSearch: () -> Unit,
     onMore: (Station) -> Unit,
     onEditFreq: (Station) -> Unit,
+    onOpenLines: (Station) -> Unit = {},
     onOpenFav: () -> Unit = {},
     onOpenRecent: () -> Unit = {},
     onCustomizeChips: () -> Unit = {},
@@ -378,7 +379,7 @@ fun HomePage(
                 HomeHeader(theme, state, vm, onOpenSearch, onLocate)
                 if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
                 Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
-                HeroPlayer(theme, state, vm, onMore, onEditFreq)
+                HeroPlayer(theme, state, vm, onMore, onEditFreq, onOpenLines = onOpenLines)
             }
         }
         if (!theme.isInk) {
@@ -458,12 +459,7 @@ fun HomePage(
             }
         } else {
             stationItems(theme, state, vm, filtered, onMore, onPlay = { st ->
-                // 首页点击行为：收藏的台 → 直接去「收藏」页；不在本地/央广范围的台 → 去「历史」
-                val inLocal = st.prov == "cn" || (state.geo != null && st.prov == state.geo!!.prov)
-                when {
-                    st.id in state.favs -> onOpenFav()
-                    !inLocal -> onOpenRecent()
-                }
+                // 首页点击：直接播放当前电台（不再跳到收藏 / 历史页）
                 vm.play(st)
             })
         }

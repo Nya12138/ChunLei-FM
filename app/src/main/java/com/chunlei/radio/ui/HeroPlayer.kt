@@ -52,6 +52,7 @@ fun HeroPlayer(
     vm: RadioViewModel,
     onMore: (com.chunlei.radio.data.Station) -> Unit,
     onEditFreq: (com.chunlei.radio.data.Station) -> Unit,
+    onOpenLines: (com.chunlei.radio.data.Station) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val st = state.current
@@ -79,11 +80,29 @@ fun HeroPlayer(
     val onHeart: () -> Unit = { st?.let { vm.toggleFav(it.id) } }
     val onVolume: (Float) -> Unit = { vm.setVolume(it) }
 
-    when (theme.id) {
-        ThemeId.INK -> InkHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, modifier)
-        ThemeId.GLASS -> GlassHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, modifier)
-        ThemeId.SIGNAL -> SignalHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, modifier)
-        ThemeId.HALO -> HaloHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, modifier)
+    Column(modifier.fillMaxWidth()) {
+        when (theme.id) {
+            ThemeId.INK -> InkHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
+            ThemeId.GLASS -> GlassHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
+            ThemeId.SIGNAL -> SignalHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
+            ThemeId.HALO -> HaloHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
+        }
+        // 频繁缓冲提示：引导用户更换主源
+        if (st != null && st.id in state.bufferWarn) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 8.dp)
+                    .clip(RoundedCornerShape(12.dp)).background(theme.chipBg)
+                    .clickable { onOpenLines(st) }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "⚠ 该台经常缓冲，点此更换主源（共 ${st.candidates.size} 个源）→",
+                    color = theme.accent, fontSize = 11.5.sp, fontWeight = FontWeight.Bold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
     }
 }
 

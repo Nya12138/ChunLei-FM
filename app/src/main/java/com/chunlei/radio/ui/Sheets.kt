@@ -141,6 +141,7 @@ fun ActionSheet(
     onEditFreq: (Station) -> Unit,
     onToast: (String) -> Unit,
     onCopy: (String) -> Unit,
+    onLines: (Station) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val fav = st.id in state.favs
@@ -151,6 +152,9 @@ fun ActionSheet(
                 stationMeta(st, vm) + StationFmt.tagOf(st).let { if (it.isNotEmpty()) " · $it" else "" },
                 color = theme.sheetMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp),
             )
+            if (st.id in state.bufferWarn) {
+                ActRow(theme, GlyphKind.WAVE, "最近缓冲较多 · 更换主源", sub = "建议换一个更稳的源") { onLines(st) }
+            }
             ActRow(theme, GlyphKind.PLAY, "立即播放") { vm.play(st); onDismiss() }
             ActRow(theme, GlyphKind.HEART, if (fav) "取消收藏" else "收藏") { vm.toggleFav(st.id) }
             ActRow(theme, GlyphKind.BOOKMARK, "存为预设（1–6）") { onPreset(st) }
@@ -161,7 +165,8 @@ fun ActionSheet(
                     sub = if (st.syncAt > 0) "已同步 ${com.chunlei.radio.data.StreamSync.fmtTime(st.syncAt)}" else "取最新地址并存本地",
                 ) { vm.syncOneStation(st); onDismiss() }
             }
-            ActRow(theme, GlyphKind.EDIT, if (st.builtin) "重新配置线路 / 改名" else "编辑电台", sub = if (st.edited) "已改源" else null) { onEdit(st) }
+            ActRow(theme, GlyphKind.BOOKMARK, "线路 / 主源管理", sub = "共 ${st.candidates.size} 个源 · 可切换主源") { onLines(st) }
+            ActRow(theme, GlyphKind.EDIT, if (st.builtin) "重新配置线路 / 改名" else "编辑电台", sub = if (st.edited) "已自定义" else null) { onEdit(st) }
             ActRow(theme, GlyphKind.COPY, "复制流地址", sub = st.url.take(24) + if (st.url.length > 24) "…" else "") {
                 onCopy(st.url); onToast("已复制流地址")
             }

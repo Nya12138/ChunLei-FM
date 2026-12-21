@@ -114,6 +114,7 @@ class RadioStore(context: Context) {
                         synced = v.optBoolean("synced", false),
                         syncAt = if (v.has("syncAt")) v.optLong("syncAt", 0L) else null,
                         syncFrom = if (v.has("syncFrom") && !v.isNull("syncFrom")) v.getString("syncFrom") else null,
+                        manual = v.optBoolean("manual", false),
                     )
                 }
             }
@@ -203,6 +204,7 @@ class RadioStore(context: Context) {
                     put("synced", v.synced)
                     if (v.syncAt != null) put("syncAt", v.syncAt) else put("syncAt", JSONObject.NULL)
                     if (v.syncFrom != null) put("syncFrom", v.syncFrom) else put("syncFrom", JSONObject.NULL)
+                    put("manual", v.manual)
                 })
             }
         })

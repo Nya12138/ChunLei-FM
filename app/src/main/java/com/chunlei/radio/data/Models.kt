@@ -27,13 +27,13 @@ data class Station(
     /** 是否来自全球目录（RoamDial 全量快照 / Radio Browser）：参与搜索与收藏，但不进本地页、体检与通知队列 */
     val world: Boolean = false,
 ) {
-    /** 全部候选线路：主线路在前，最多 4 条 */
+    /** 全部候选线路：主线路在前，最多 6 条 */
     val candidates: List<String>
         get() = (listOf(url) + alts)
             .map { it.trim() }
             .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
-            .take(4)
+            .take(6)
 }
 
 data class CityCoord(val name: String, val lon: Double, val lat: Double)
@@ -71,6 +71,8 @@ data class Override(
     val syncAt: Long? = null,
     /** 同步来源台名（RoamDial 返回的名称） */
     val syncFrom: String? = null,
+    /** 用户手动输入过源地址 / 改过电台名称（只有这种情况在电台上标「已自定义」） */
+    val manual: Boolean = false,
 )
 
 /** 上次界面位置（关闭重开恢复）：所在标签、首页快捷芯片、本地页纵向与卡片行横向滚动位置 */

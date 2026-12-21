@@ -31,6 +31,7 @@ import com.chunlei.radio.data.Province
 import com.chunlei.radio.data.RadioDb
 import com.chunlei.radio.data.RadioBrowserApi
 import com.chunlei.radio.data.RadioStore
+import com.chunlei.radio.data.GlobalStream
 import com.chunlei.radio.data.RoamDialApi
 import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
@@ -125,6 +126,8 @@ data class UiState(
     val world: WorldLoc? = null,
     /** 全球电台页状态（搜索 / 分类 / 国家 / 结果 / 加载 / 正在解析） */
     val global: GlobalState = GlobalState(),
+    /** 缓冲较多、建议更换主源的电台 id 集合 */
+    val bufferWarn: Set<String> = emptySet(),
     /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
@@ -328,7 +331,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 cat = ov.cat?.takeIf { it.isNotBlank() } ?: s.cat,
                 freq = ov.freq ?: s.freq,
                 // 同步写入的覆盖不算「用户改源」：仍可被下次同步更新；用户手工改的才置 edited
-                edited = !ov.synced,
+                edited = !ov.synced && ov.manual,
                 syncAt = ov.syncAt ?: 0L,
                 syncFrom = ov.syncFrom.orEmpty(),
             )
@@ -343,7 +346,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 name = ov.name?.takeIf { it.isNotBlank() } ?: s.name,
                 cat = ov.cat?.takeIf { it.isNotBlank() } ?: s.cat,
                 freq = ov.freq ?: s.freq,
-                edited = !ov.synced,
+                edited = !ov.synced && ov.manual,
                 syncAt = ov.syncAt ?: 0L,
                 syncFrom = ov.syncFrom.orEmpty(),
             )
@@ -451,9 +454,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 Player.STATE_BUFFERING -> {
                     _ui.update { it.copy(playback = Playback.LOADING) }
                     armWatchdog(playRun)
+                    watchBuffering()
                 }
                 Player.STATE_READY -> {
                     watchdog?.cancel()
+                    bufferWatch?.cancel()
                     resetRetry()
                     val playing = controller?.playWhenReady == true
                     _ui.update { it.copy(playback = if (playing) Playback.PLAYING else Playback.PAUSED) }
@@ -609,7 +614,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val cached = StreamStore.get(application, key)
             if (cached != null) {
                 val list = (listOf(cached.url) + cached.alts + st.candidates).distinct()
-                    .filter { it.startsWith("http") }.take(4)
+                    .filter { it.startsWith("http") }.take(6)
                 cands = list.ifEmpty { st.candidates }
             } else {
                 cands = st.candidates
@@ -733,6 +738,157 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         })
         .build()
 
+
+    // ============================================================ 线路 / 主源管理
+
+    private fun writeStationSources(st: Station, newUrl: String, newAlts: List<String>, manual: Boolean = false) {
+        if (st.custom) {
+            val i = store.custom.indexOfFirst { it.id == st.id }
+            if (i >= 0) store.custom[i] = store.custom[i].copy(url = newUrl, alts = newAlts)
+        } else {
+            val prev = store.overrides[st.id]
+            store.overrides[st.id] = Override(
+                url = newUrl,
+                alts = newAlts,
+                name = prev?.name,
+                cat = prev?.cat,
+                freq = prev?.freq,
+                // 自动获取/切换的源不算手动修改（不标「已自定义」）；只有手动输入地址才置 manual
+                synced = !manual,
+                syncAt = prev?.syncAt,
+                syncFrom = prev?.syncFrom,
+                manual = manual,
+            )
+        }
+        store.save()
+    }
+
+    /** 把某个源设为主源（其余保留为备用），并立即用新主源重播当前台 */
+    fun setPrimarySource(st: Station, url: String) {
+        val u = url.trim()
+        if (!u.startsWith("http://") && !u.startsWith("https://")) return
+        val cur = station(st.id) ?: st
+        val all = (listOf(cur.url) + cur.alts).map { it.trim() }.filter { it.startsWith("http") }.distinct()
+        if (u !in all) return
+        if (cur.url == u) return
+        val newAlts = all.filter { it != u }.take(6)
+        writeStationSources(cur, u, newAlts)
+        bufferStrikes.remove(cur.id)
+        bufferWatch?.cancel()
+        refresh()
+        _ui.update { it.copy(bufferWarn = it.bufferWarn - cur.id) }
+        messages.tryEmit("已把该源设为主源并保存")
+        if (_ui.value.current?.id == cur.id) {
+            station(cur.id)?.let { play(it) }
+        }
+    }
+
+    /** 给电台追加一个源（加入备用列表） */
+    fun addSourceToStation(st: Station, url: String) {
+        val u = url.trim()
+        if (!u.startsWith("http://") && !u.startsWith("https://")) {
+            messages.tryEmit("请输入 http(s) 开头的流地址")
+            return
+        }
+        val cur = station(st.id) ?: st
+        val all = (listOf(cur.url) + cur.alts).map { it.trim() }.filter { it.startsWith("http") }.distinct()
+        if (u in all) {
+            messages.tryEmit("这个源已经在列表里了")
+            return
+        }
+        writeStationSources(cur, cur.url, (all - cur.url + u).take(6), manual = true)
+        refresh()
+        messages.tryEmit("已添加源（可在列表里设为主源）")
+    }
+
+    /**
+     * 重新获取多个源（挂起版，供线路弹层等待后刷新列表）。
+     * 复用「自动换源」同一套 fetchFreshUrls（全球台按目录 id 直取，其余按台名查 RoamDial），
+     * 能拿到全部候选流地址；探测选出可用主源，其余存为备用，最多 6 个。
+     */
+    /**
+     * 获取多个源：RoamDial 同一个台常有多条记录（如「安徽音乐广播」与「安徽音乐广播（HLS）」、
+     * 「CNR-1 中国之声」返回 4 条流）。这里把多个近似匹配站点的 streams 全部合并去重（最多 6 条），
+     * 再并上现有候选兜底。
+     */
+    private suspend fun fetchMultiSources(st: Station): List<String> {
+        val out = LinkedHashSet<String>()
+        if (st.id.startsWith("g-rd-")) {
+            runCatching { fetchFreshUrls(st) }.getOrNull()?.forEach { if (it.startsWith("http")) out.add(it.trim()) }
+        } else {
+            val country = when {
+                st.prov == "cn" -> "CN"
+                st.prov.length == 2 -> st.prov.uppercase(Locale.US)
+                else -> ""
+            }
+            val norm = { s: String ->
+                s.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "")
+                    .replace(Regex("\\s+"), "").lowercase(Locale.US)
+            }
+            val base = norm(st.name)
+            val queries = LinkedHashSet<String>()
+            queries.add(st.name)
+            queries.add(st.name.replace("（HLS）", "").replace("(HLS)", "").trim())
+            for (q in queries) {
+                val list = runCatching { RoamDialApi.search(q, country, "", "", "", 10) }.getOrNull()
+                    ?: runCatching { RoamDialApi.search(q, "", "", "", "", 10) }.getOrNull()
+                    ?: continue
+                if (list.isEmpty()) continue
+                val matched = list.filter { g ->
+                    val n = norm(g.name)
+                    n.isNotEmpty() && base.isNotEmpty() && (n.contains(base) || base.contains(n))
+                }.take(3)
+                if (matched.isEmpty()) continue
+                for (g in matched) {
+                    val streams = runCatching { RoamDialApi.streams(g.id) }.getOrNull().orEmpty()
+                        .filter { it.url.startsWith("http") }
+                        .sortedWith(compareBy<GlobalStream>({ if (it.ok) 0 else 1 }, { if (it.https) 0 else 1 }, { -it.br }))
+                    streams.forEach { out.add(it.url.trim()) }
+                }
+                if (out.isNotEmpty()) break
+            }
+        }
+        st.candidates.forEach { out.add(it.trim()) }
+        return out.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().take(6)
+    }
+
+    suspend fun refetchSources(st: Station): String {
+        val target = station(st.id) ?: st
+        val urls = fetchMultiSources(target)
+        if (urls.isEmpty()) return "获取失败：未找到可用的源"
+        var primary = urls.first()
+        for (u in urls) {
+            val r = runCatching { LinkProbe.check(u, 5000) }.getOrNull()
+            if (r != null && r.ok) { primary = u; break }
+        }
+        val alts = urls.filter { it != primary }.take(6)
+        writeStationSources(target, primary, alts)
+        bufferStrikes.remove(target.id)
+        bufferWatch?.cancel()
+        refresh()
+        _ui.update { it.copy(bufferWarn = it.bufferWarn - target.id) }
+        return "获取成功：共 ${urls.size} 个源，已保存（主源：${primary.take(40)}）"
+    }
+
+    // ---------- 缓冲卡顿监测：同一台连续卡顿 ≥ 2 次 → 提示更换主源
+    private val bufferStrikes = HashMap<String, Int>()
+    private var bufferWatch: Job? = null
+
+    private fun watchBuffering() {
+        val id = currentStation?.id ?: return
+        bufferWatch?.cancel()
+        bufferWatch = viewModelScope.launch {
+            delay(5_000)
+            val c = controller ?: return@launch
+            if (currentStation?.id == id && c.playbackState == Player.STATE_BUFFERING) {
+                val n = (bufferStrikes[id] ?: 0) + 1
+                bufferStrikes[id] = n
+                if (n >= 2) {
+                    _ui.update { st -> if (st.current?.id == id && id !in st.bufferWarn) st.copy(bufferWarn = st.bufferWarn + id) else st }
+                }
+            }
+        }
+    }
 
     // ============================================================ 均衡器（EQ）
 
@@ -880,20 +1036,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 缓冲中切后台的挂起标记（当前不启用，保留字段避免调用处编译失败） */
     private var pendingBgNudge = false
 
-    /** 退后台：不动会话（实测 vivo 不认后台发生的播放事件，退后台时补发无效） */
-    fun onAppBackground() {
-        pendingBgNudge = false
-    }
-
     /**
-     * 回到前台：若正在播放，立刻做一次 1.2s 的 pause→play。
-     * vivo 原子岛只认“前台发生的播放事件 → 回桌面”这条路径（暂停再播放必弹胶囊），
-     * 所以把触发放在前台完成，之后用户回桌面胶囊才稳定出现。
+     * 退后台：若正在播放，做一次 1.2s 的 pause→play 补发“播放事件”，
+     * 让 vivo 原子岛在回到桌面时能弹出胶囊（补发放在退后台瞬间，前台不再打断）。
      */
-    fun onAppForeground() {
+    fun onAppBackground() {
         pendingBgNudge = false
         val c = controller ?: return
         if (c.isPlaying) nudgePlayingEvent()
+    }
+
+    /** 回到前台：如果退后台时的补发还在暂停窗口里，立刻恢复播放，避免前台出现停顿 */
+    fun onAppForeground() {
+        pendingBgNudge = false
+        if (!nudgePausing) return
+        cancelNudge()
+        runCatching {
+            val c = controller ?: return@runCatching
+            val stt = c.playbackState
+            if (!c.playWhenReady && stt != Player.STATE_ENDED && stt != Player.STATE_IDLE) c.playWhenReady = true
+        }
     }
 
     /**
@@ -1025,10 +1187,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 )
             }
         } else {
+            val manualInput = (u.isNotEmpty() && u != st.url) || nm != st.name
             store.overrides[st.id] = Override(
                 url = u.ifEmpty { null }, alts = cleanAlts,
                 name = nm.ifEmpty { null }, cat = cat.ifBlank { null },
                 freq = store.overrides[st.id]?.freq,
+                manual = manualInput,
             )
         }
         store.dead.remove(st.id)
@@ -1197,12 +1361,17 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (norm == baseNorm) null else norm   // 与内置默认一致 → 不覆盖；空串表示显式清除
             }
         }
+        val curSt = station(id)
+        val newUrl = url.trim().ifEmpty { null }
+        val newName = name?.trim()?.ifEmpty { null }
+        val manualInput = (newUrl != null && newUrl != curSt?.url) || (newName != null && newName != curSt?.name)
         store.overrides[id] = Override(
-            url = url.trim().ifEmpty { null },
+            url = newUrl,
             alts = cleanAlts,
-            name = name?.trim()?.ifEmpty { null },
+            name = newName,
             cat = cat?.trim()?.ifEmpty { null },
             freq = freqOv,
+            manual = manualInput,
         )
         store.dead.remove(id)
         store.deadIgnored.remove(id)
@@ -1232,7 +1401,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 norm == baseNorm -> null       // 和内置默认一致 → 回到继承
                 else -> norm                    // 含 ""（显式清除）
             }
-            val next = Override(url = prev?.url, alts = prev?.alts, name = prev?.name, cat = prev?.cat, freq = ovFreq)
+            val next = Override(url = prev?.url, alts = prev?.alts, name = prev?.name, cat = prev?.cat, freq = ovFreq, synced = prev?.synced ?: false, syncAt = prev?.syncAt, syncFrom = prev?.syncFrom, manual = prev?.manual ?: false)
             if (next.url == null && next.alts == null && next.name == null && next.cat == null && next.freq == null) {
                 store.overrides.remove(st.id)
             } else {
@@ -1493,7 +1662,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (i >= 0) store.custom[i] = store.custom[i].copy(url = url, alts = alts)
         } else {
             val prev = store.overrides[st.id]
-            store.overrides[st.id] = Override(url = url, alts = alts, name = prev?.name, cat = prev?.cat, freq = prev?.freq)
+            store.overrides[st.id] = Override(url = url, alts = alts, name = prev?.name, cat = prev?.cat, freq = prev?.freq, synced = true, syncAt = prev?.syncAt, syncFrom = prev?.syncFrom, manual = false)
         }
     }
 
