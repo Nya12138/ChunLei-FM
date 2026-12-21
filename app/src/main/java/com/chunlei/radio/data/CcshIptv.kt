@@ -50,8 +50,8 @@ object CcshIptv {
 
     private fun isAudio(url: String): Boolean {
         val u = url.lowercase()
-        if (u.contains("ottrrs") || u.contains("/pltv/") || u.endsWith(".ts") || u.contains("/rtp/")) return false
-        if (u.contains(".mp3") || u.contains(".aac")) return true
+        if (u.contains("ottrrs") || u.contains("/pltv/") || u.endsWith(".ts") || u.contains("/rtp/") || u.contains("/video/")) return false
+        if (u.contains(".m3u8") || u.contains(".mp3") || u.contains(".aac") || u.contains("audio")) return true
         return AUDIO_HOSTS.any { u.contains(it) }
     }
 

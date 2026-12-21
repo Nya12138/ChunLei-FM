@@ -549,6 +549,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     watchdog?.cancel()
                     bufferWatch?.cancel()
                     resetRetry()
+                    runCatching { demoteFailedSourceOnReady() }
                     val playing = controller?.playWhenReady == true
                     _ui.update { it.copy(playback = if (playing) Playback.PLAYING else Playback.PAUSED) }
                 }
@@ -608,7 +609,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var lastFailedUrl: String? = null
+
     private fun tryNextCandidate(reason: String) {
+        if (candIdx in cands.indices) lastFailedUrl = cands[candIdx]
         val next = candIdx + 1
         if (next < cands.size) {
             playCandidate(next)
@@ -1046,7 +1050,36 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
         // 渠道 4：已有候选兜底
         st.candidates.forEach { out.add(it.trim()) }
-        return out.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().take(16)
+        // 去重：同 host+path+query 的 http/https 视为同一源，优先保留 https
+        val dedup = LinkedHashMap<String, String>()
+        for (u in out) {
+            val t = u.trim()
+            if (!t.startsWith("http://") && !t.startsWith("https://")) continue
+            val key = t.substringAfter("://").trimEnd('/')
+            val prev = dedup[key]
+            if (prev == null || (!prev.startsWith("https://") && t.startsWith("https://"))) dedup[key] = t
+        }
+        return dedup.values.take(16)
+    }
+
+    /**
+     * 换源成功（STATE_READY）后：把刚才播放失败的源降级到备用列表最后（主源改为当前能播的源并保存），
+     * 避免“测速最快但放不了”的源下次又被当主源。
+     */
+    private fun demoteFailedSourceOnReady() {
+        val failed = lastFailedUrl ?: return
+        val curUrl = cands.getOrNull(candIdx) ?: return
+        if (curUrl == failed) return
+        lastFailedUrl = null
+        val st = currentStation ?: return
+        val target = station(st.id) ?: st
+        val all = (listOf(curUrl) + target.candidates.filter { it != curUrl } + listOf(failed))
+            .filter { it.startsWith("http://") || it.startsWith("https://") }.distinct()
+        val primary = curUrl
+        val alts = all.filter { it != primary }.take(16)
+        writeStationSources(target, primary, alts, manual = false)
+        refresh()
+        messages.tryEmit("已自动切到可用源并调整为默认主源")
     }
 
     /** 并发测速：按 (可用优先, 延迟升序) 排序；Triple(url, ok, ms) */

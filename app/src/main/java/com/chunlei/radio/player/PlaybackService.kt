@@ -49,17 +49,18 @@ class PlaybackService : MediaSessionService() {
 
         val httpFactory = DefaultHttpDataSource.Factory()
             .setConnectTimeoutMs(8_000)
-            .setReadTimeoutMs(10_000)
+            .setReadTimeoutMs(16_000)
             .setAllowCrossProtocolRedirects(true)
             .setUserAgent("ChunleiRadio/1.0 (Android)")
 
         // 直播电台：小缓冲快起播，同时留出抗抖动余量
+        // 加大直播缓冲：抗抖动、减少“播放一会缓冲一会”（尤其弱网/移动网络下的 HLS 源）
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 40_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+                /* minBufferMs = */ 30_000,
+                /* maxBufferMs = */ 90_000,
+                /* bufferForPlaybackMs = */ 3_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 6_000,
             )
             .build()
 
