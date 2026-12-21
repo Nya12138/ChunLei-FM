@@ -18,20 +18,20 @@ object RadioPlaylistsM3u {
 
     private val cache = ConcurrentHashMap<String, Entry>()
 
-    /** 国家代码（小写，如 cn / us）→ 该国家的 (台名, 地址) 列表 */
+    /** 国家代码（小写，如 cn / us）→ 该国家的 (台名, 地址) 列表（合并多个 GitHub 电台列表仓库） */
     suspend fun load(country: String): List<Pair<String, String>> {
         val cc = country.trim().lowercase().takeIf { it.length == 2 } ?: "cn"
         val now = System.currentTimeMillis()
         cache[cc]?.let { if (now - it.at < TTL && it.list.isNotEmpty()) return it.list }
         val list = withContext(Dispatchers.IO) {
+            val merged = LinkedHashMap<String, Pair<String, String>>()
             for (u in urls(cc)) {
                 val txt = runCatching { fetch(u) }.getOrNull()
                 if (!txt.isNullOrBlank()) {
-                    val parsed = parse(txt)
-                    if (parsed.isNotEmpty()) return@withContext parsed
+                    for (p in parse(txt)) merged[p.first + "|" + p.second] = p
                 }
             }
-            emptyList<Pair<String, String>>()
+            merged.values.toList()
         }
         if (list.isNotEmpty()) {
             cache[cc] = Entry(now, list)
@@ -40,10 +40,20 @@ object RadioPlaylistsM3u {
         return cache[cc]?.list ?: emptyList()
     }
 
-    private fun urls(cc: String): List<String> = listOf(
-        "https://ghproxy.net/https://raw.githubusercontent.com/AlonDrilich/radio-playlists/main/countries/$cc.m3u",
-        "https://gh-proxy.com/https://raw.githubusercontent.com/AlonDrilich/radio-playlists/main/countries/$cc.m3u",
-    )
+    private fun urls(cc: String): List<String> {
+        val out = ArrayList<String>()
+        // popocoding/awesome-m3u（radio/cn.m3u ≈ 1800 台，另有 de/ru/sg/uk/us）
+        if (cc in setOf("cn", "de", "ru", "sg", "uk", "us")) {
+            val raw = "https://raw.githubusercontent.com/popocoding/awesome-m3u/main/radio/$cc.m3u"
+            out.add("https://gh-proxy.com/$raw")
+            out.add("https://ghproxy.net/$raw")
+        }
+        // AlonDrilich/radio-playlists（每周重建，185 个国家）
+        val raw2 = "https://raw.githubusercontent.com/AlonDrilich/radio-playlists/main/countries/$cc.m3u"
+        out.add("https://gh-proxy.com/$raw2")
+        out.add("https://ghproxy.net/$raw2")
+        return out
+    }
 
     private fun parse(text: String): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
