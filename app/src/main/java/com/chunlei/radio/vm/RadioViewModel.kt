@@ -20,6 +20,7 @@ import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.DeadInfo
 import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.GlobalApi
+import com.chunlei.radio.data.CcshIptv
 import com.chunlei.radio.data.CnrSatellite
 import com.chunlei.radio.data.CnGeo
 import com.chunlei.radio.data.GlobalCatalog
@@ -194,6 +195,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         StationIcon.init(application)
+        CcshIptv.init(application)
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
@@ -927,6 +929,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  渠道 1 Radio Browser（radio-browser.info 多镜像，优先）：按台名搜索，合并相近台的 url_resolved
      *  渠道 2 GitHub Radio Playlists（AlonDrilich + popocoding，按国家 m3u）
      *  渠道 2.5 央广卫星 CDN（satellitepull.cnr.cn，150 个地方电台编码表）
+     *  渠道 2.6 CCSH/IPTV（每日更新 live.m3u，只取音频类 CDN：喜马拉雅 xmcdn、satellitepull、qtfm 等）
      *  渠道 3 RoamDial：合并同台多条记录的全部 streams
      *  渠道 4 本台已有候选 + StreamStore 缓存兜底
      * 去重后最多 6 条。
@@ -985,6 +988,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (!st.world) {
             runCatching {
                 CnrSatellite.urlsFor(st.name).forEach { u -> if (out.add(u.trim())) { /* added */ } }
+            }
+        }
+
+        // 渠道 2.6：CCSH/IPTV（GitHub 每日更新，含喜马拉雅 xmcdn / 央广卫星 / 蜴蜓等电台音频源）
+        if (!st.world) {
+            runCatching {
+                CcshIptv.urlsFor(st.name).forEach { u -> out.add(u.trim()) }
             }
         }
 
