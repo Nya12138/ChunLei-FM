@@ -159,10 +159,10 @@ object RoamDialApi {
 
 object RadioBrowserApi {
     private val BASES = listOf(
-        "https://fi1.api.radio-browser.info",
-        "https://all.api.radio-browser.info",
         "https://de1.api.radio-browser.info",
         "https://de2.api.radio-browser.info",
+        "https://fi1.api.radio-browser.info",
+        "https://all.api.radio-browser.info",
     )
 
     @Volatile

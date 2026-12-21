@@ -29,6 +29,7 @@ import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
 import com.chunlei.radio.data.Province
 import com.chunlei.radio.data.RadioDb
+import com.chunlei.radio.data.RadioPlaylistsM3u
 import com.chunlei.radio.data.RadioBrowserApi
 import com.chunlei.radio.data.RadioStore
 import com.chunlei.radio.data.GlobalStream
@@ -821,10 +822,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 能拿到全部候选流地址；探测选出可用主源，其余存为备用，最多 6 个。
      */
     /**
-     * 获取多个源（多渠道）：
-     *  渠道 1 RoamDial：同台常有多条记录（如「安徽音乐广播」+「安徽音乐广播（HLS）」），合并多个近似匹配站点的全部 streams
-     *  渠道 2 Radio Browser（多镜像）：按台名搜索，合并相近台的 url_resolved
-     *  渠道 3 本台已有候选 + StreamStore 缓存兜底
+     * 获取多个源（多渠道，按优先级）：
+     *  渠道 1 Radio Browser（radio-browser.info 多镜像，优先）：按台名搜索，合并相近台的 url_resolved
+     *  渠道 2 GitHub Radio Playlists（AlonDrilich/radio-playlists，每周由 Radio Browser 重建，按国家 m3u）
+     *  渠道 3 RoamDial：合并同台多条记录的全部 streams
+     *  渠道 4 本台已有候选 + StreamStore 缓存兜底
      * 去重后最多 6 条。
      */
     private suspend fun fetchMultiSources(st: Station): List<String> {
@@ -837,18 +839,52 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val queries = LinkedHashSet<String>()
         queries.add(st.name)
         queries.add(st.name.replace("（HLS）", "").replace("(HLS)", "").trim())
+        val cc = when {
+            st.prov == "cn" -> "CN"
+            st.prov.length == 2 -> st.prov.uppercase(Locale.US)
+            else -> ""
+        }
 
-        // 渠道 1：RoamDial
+        // 渠道 1：Radio Browser（多镜像，优先）
+        if (!st.id.startsWith("g-rd-")) {
+            runCatching {
+                var added = false
+                for (q in queries) {
+                    if (added) break
+                    val list = RadioBrowserApi.search(q, cc, "", 12)
+                        .ifEmpty { if (cc.isNotEmpty()) RadioBrowserApi.search(q, "", "", 12) else emptyList() }
+                    val matched = list.filter { g ->
+                        val n = norm(g.name)
+                        n.isNotEmpty() && base.isNotEmpty() && (n.contains(base) || base.contains(n))
+                    }.take(3)
+                    for (g in matched) {
+                        if (g.urlResolved.startsWith("http") && out.add(g.urlResolved.trim())) added = true
+                    }
+                }
+            }
+        }
+
+        // 渠道 2：GitHub Radio Playlists（AlonDrilich/radio-playlists，按国家 m3u）
+        if (!st.id.startsWith("g-rd-")) {
+            runCatching {
+                val table = RadioPlaylistsM3u.load(if (cc.isNotEmpty()) cc else "CN")
+                if (table.isNotEmpty()) {
+                    val matched = table.filter { (n, _) ->
+                        val nn = norm(n)
+                        nn.isNotEmpty() && base.isNotEmpty() && (nn == base || nn.contains(base) || base.contains(nn))
+                    }
+                    matched.sortedByDescending { norm(it.first) == base }.take(3)
+                        .forEach { (_, u) -> if (u.startsWith("http")) out.add(u.trim()) }
+                }
+            }
+        }
+
+        // 渠道 3：RoamDial（合并同台多条记录的全部 streams）
         if (st.id.startsWith("g-rd-")) {
             runCatching { fetchFreshUrls(st) }.getOrNull()?.forEach { if (it.startsWith("http")) out.add(it.trim()) }
         } else {
-            val country = when {
-                st.prov == "cn" -> "CN"
-                st.prov.length == 2 -> st.prov.uppercase(Locale.US)
-                else -> ""
-            }
             for (q in queries) {
-                val list = runCatching { RoamDialApi.search(q, country, "", "", "", 10) }.getOrNull()
+                val list = runCatching { RoamDialApi.search(q, cc, "", "", "", 10) }.getOrNull()
                     ?: runCatching { RoamDialApi.search(q, "", "", "", "", 10) }.getOrNull()
                     ?: continue
                 if (list.isEmpty()) continue
@@ -867,27 +903,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
-        // 渠道 2：Radio Browser（多镜像）
-        if (!st.id.startsWith("g-rd-")) {
-            runCatching {
-                val cc = if (st.prov == "cn") "CN" else ""
-                var added = false
-                for (q in queries) {
-                    if (added) break
-                    val list = RadioBrowserApi.search(q, cc, "", 12)
-                        .ifEmpty { if (cc.isNotEmpty()) RadioBrowserApi.search(q, "", "", 12) else emptyList() }
-                    val matched = list.filter { g ->
-                        val n = norm(g.name)
-                        n.isNotEmpty() && base.isNotEmpty() && (n.contains(base) || base.contains(n))
-                    }.take(3)
-                    for (g in matched) {
-                        if (g.urlResolved.startsWith("http") && out.add(g.urlResolved.trim())) added = true
-                    }
-                }
-            }
-        }
-
-        // 渠道 3：已有候选兜底
+        // 渠道 4：已有候选兜底
         st.candidates.forEach { out.add(it.trim()) }
         return out.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().take(6)
     }
@@ -2358,12 +2374,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         messages.tryEmit("正在停止同步…已同步的部分已保存")
     }
 
-    /** 同步单个电台（电台菜单里的「同步此台线路」） */
+    /** 获取多个源（电台菜单里的「同步此台线路」与线路页「重新获取多个源」共用：多渠道 + 测速选最快） */
     fun syncOneStation(st: Station) {
         viewModelScope.launch {
-            messages.tryEmit("正在同步「${st.name}」线路…")
-            val msg = StreamSync.syncOne(store, st)
-            refresh()
+            messages.tryEmit("正在获取「${st.name}」的多个源并测速…")
+            val msg = refetchSources(st)
             messages.tryEmit(msg)
         }
     }
