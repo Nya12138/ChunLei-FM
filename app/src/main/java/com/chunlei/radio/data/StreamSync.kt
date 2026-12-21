@@ -88,7 +88,7 @@ object StreamSync {
             )
             .map { it.url }
             .distinct()
-            .take(6)
+            .take(16)
         if (urls.isEmpty()) return null
         return best.name to urls
     }

@@ -27,13 +27,13 @@ data class Station(
     /** 是否来自全球目录（RoamDial 全量快照 / Radio Browser）：参与搜索与收藏，但不进本地页、体检与通知队列 */
     val world: Boolean = false,
 ) {
-    /** 全部候选线路：主线路在前，最多 6 条 */
+    /** 全部候选线路：主线路在前，最多 16 条 */
     val candidates: List<String>
         get() = (listOf(url) + alts)
             .map { it.trim() }
             .filter { it.startsWith("http://") || it.startsWith("https://") }
             .distinct()
-            .take(6)
+            .take(16)
 }
 
 data class CityCoord(val name: String, val lon: Double, val lat: Double)
