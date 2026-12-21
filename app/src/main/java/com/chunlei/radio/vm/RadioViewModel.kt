@@ -1320,25 +1320,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var pendingBgNudge = false
 
     /**
-     * 退后台：若正在播放，做一次 1.2s 的 pause→play 补发“播放事件”，
-     * 让 vivo 原子岛在回到桌面时能弹出胶囊（补发放在退后台瞬间，前台不再打断）。
+     * 退后台：触发原子岛胶囊。改为“会话层伪暂停”（底层音频不中断，不静音）：
+     * MediaSession 短暂对外报 PAUSED→PLAYING 即可让 vivo 重新收到“正在播放”事件。
      */
     fun onAppBackground() {
         pendingBgNudge = false
         val c = controller ?: return
-        if (c.isPlaying) nudgePlayingEvent()
+        if (c.isPlaying) PlaybackService.nudgeIsland()
     }
 
-    /** 回到前台：如果退后台时的补发还在暂停窗口里，立刻恢复播放，避免前台出现停顿 */
+    /** 回到前台：立即撤销伪暂停（恢复为 PLAYING），不影响音频 */
     fun onAppForeground() {
         pendingBgNudge = false
-        if (!nudgePausing) return
-        cancelNudge()
-        runCatching {
-            val c = controller ?: return@runCatching
-            val stt = c.playbackState
-            if (!c.playWhenReady && stt != Player.STATE_ENDED && stt != Player.STATE_IDLE) c.playWhenReady = true
-        }
+        PlaybackService.cancelIslandNudge()
     }
 
     /**
