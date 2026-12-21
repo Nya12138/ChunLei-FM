@@ -611,7 +611,7 @@ fun StationRowThemed(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                    val logo = rememberStationLogo(st.name)
+                    val logo = rememberStationLogo(st.name, st.id)
                     when {
                         logo != null -> Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)))
                         playing -> EqMini(listOf(theme.accent, theme.accent2), height = 13.dp)
@@ -650,7 +650,7 @@ fun StationRowThemed(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(tileBrush(theme, abs(st.id.hashCode()))), contentAlignment = Alignment.Center) {
-                    val logo = rememberStationLogo(st.name)
+                    val logo = rememberStationLogo(st.name, st.id)
                     if (logo != null) {
                         Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp))
                     } else {
@@ -683,7 +683,7 @@ fun StationRowThemed(
                     .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val rowLogo = rememberStationLogo(st.name)
+                val rowLogo = rememberStationLogo(st.name, st.id)
                 if (rowLogo != null) {
                     Image(rowLogo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)))
                     Spacer(Modifier.width(4.dp))

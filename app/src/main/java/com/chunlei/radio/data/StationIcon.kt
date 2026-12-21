@@ -4,6 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -35,6 +38,14 @@ object StationIcon {
 
     @Volatile
     private var dir: File? = null
+
+    /** 图标版本号（Compose 读取它触发列表台标重组；用户设置/清除自定义图标时自增） */
+    var version by mutableIntStateOf(0)
+        private set
+
+    private fun userKey(id: String) = "user:" + id
+
+    private fun userFile(stationId: String): File? = dir?.let { File(it, "user_" + md5(stationId) + ".jpg") }
 
     private const val MISS_TTL = 7L * 24 * 3600 * 1000
 
@@ -92,7 +103,23 @@ object StationIcon {
         )
     }
 
-    suspend fun load(name: String, prov: String = "cn"): Bitmap? {
+    suspend fun load(name: String, prov: String = "cn", stationId: String? = null): Bitmap? {
+        // 0) 用户自定义图标（最高优先：文件存在即用，不再走自动图标库）
+        if (stationId != null) {
+            bitmaps.get(userKey(stationId))?.let { return it }
+            val uf = userFile(stationId)
+            if (uf != null && uf.exists() && uf.length() > 0) {
+                val bytes = withContext(Dispatchers.IO) { runCatching { uf.readBytes() }.getOrNull() }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    val bm = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                    if (bm != null) {
+                        artworkBytesCache[userKey(stationId)] = bytes
+                        bitmaps.put(userKey(stationId), bm)
+                        return bm
+                    }
+                }
+            }
+        }
         bitmaps.get(name)?.let { return it }
         if (name in missing) return null
         return withContext(Dispatchers.IO) {
@@ -156,37 +183,77 @@ object StationIcon {
         }
     }
 
-    private fun cache(name: String, bm: Bitmap) {
-        bitmaps.put(name, bm)
-        runCatching {
-            val max = 320
-            val w = bm.width
-            val h = bm.height
-            if (w <= 0 || h <= 0) return@runCatching
-            val scale = max.toFloat() / maxOf(w, h)
-            val outBmp = if (scale < 1f) Bitmap.createScaledBitmap(bm, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true) else bm
-            val bo = ByteArrayOutputStream()
-            outBmp.compress(Bitmap.CompressFormat.JPEG, 88, bo)
-            if (outBmp !== bm) outBmp.recycle()
-            val jpg = bo.toByteArray()
-            artworkBytesCache[name] = jpg
-            // 写入磁盘缓存（原子替换）
-            val f = iconFile(name)
-            if (f != null) {
-                val tmp = File(f.path + ".tmp")
-                tmp.writeBytes(jpg)
-                if (!tmp.renameTo(f)) {
-                    runCatching { f.writeBytes(jpg); tmp.delete() }
-                }
-                runCatching { missFile(name)?.delete() }
-            }
+    private fun jpegArtwork(bm: Bitmap): ByteArray? = runCatching {
+        val max = 320
+        val w = bm.width
+        val h = bm.height
+        if (w <= 0 || h <= 0) return@runCatching null
+        val scale = max.toFloat() / maxOf(w, h)
+        val outBmp = if (scale < 1f) Bitmap.createScaledBitmap(bm, (w * scale).toInt().coerceAtLeast(1), (h * scale).toInt().coerceAtLeast(1), true) else bm
+        val bo = ByteArrayOutputStream()
+        outBmp.compress(Bitmap.CompressFormat.JPEG, 88, bo)
+        if (outBmp !== bm) outBmp.recycle()
+        bo.toByteArray()
+    }.getOrNull()
+
+    private fun writeAtomically(f: File?, bytes: ByteArray) {
+        if (f == null) return
+        val tmp = File(f.path + ".tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(f)) {
+            runCatching { f.writeBytes(bytes); tmp.delete() }
         }
     }
 
-    fun cachedBitmap(name: String): Bitmap? = bitmaps.get(name)
+    private fun cache(name: String, bm: Bitmap) {
+        bitmaps.put(name, bm)
+        runCatching {
+            val jpg = jpegArtwork(bm) ?: return@runCatching
+            artworkBytesCache[name] = jpg
+            writeAtomically(iconFile(name), jpg)
+            runCatching { missFile(name)?.delete() }
+        }
+    }
 
-    /** 已加载台标的 320px JPEG（给 MediaMetadata 封面 / 通知 / 原子岛用） */
-    fun cachedArtworkBytes(name: String): ByteArray? = artworkBytesCache[name]
+    /** 用户手动设置电台图标（本地图片 / 网络图片均可）：320px JPEG 写入 user_<md5(id)>.jpg 并立即生效 */
+    fun setCustom(stationId: String, name: String, bm: Bitmap) {
+        runCatching {
+            val jpg = jpegArtwork(bm) ?: return@runCatching
+            artworkBytesCache[userKey(stationId)] = jpg
+            bitmaps.put(userKey(stationId), bm)
+            writeAtomically(userFile(stationId), jpg)
+            version++
+        }
+    }
+
+    /** 恢复自动台标：删除用户自定义图标，回到 fanmingming/live / RB favicon 自动匹配 */
+    fun clearCustom(stationId: String, name: String) {
+        runCatching {
+            userFile(stationId)?.delete()
+            bitmaps.remove(userKey(stationId))
+            artworkBytesCache.remove(userKey(stationId))
+            // 清掉自动图标的缓存，下次重新按台名匹配
+            bitmaps.remove(name)
+            artworkBytesCache.remove(name)
+            iconFile(name)?.delete()
+            missing.remove(name)
+            missFile(name)?.delete()
+            version++
+        }
+    }
+
+    fun hasCustom(stationId: String): Boolean = userFile(stationId)?.exists() == true
+
+    fun cachedBitmap(name: String, stationId: String? = null): Bitmap? {
+        if (stationId != null) bitmaps.get(userKey(stationId))?.let { return it }
+        return bitmaps.get(name)
+    }
+
+    /** 已加载台标的 320px JPEG（给 MediaMetadata 封面 / 通知 / 原子岛用）；自定义图标优先 */
+    fun cachedArtworkBytes(name: String, stationId: String? = null): ByteArray? {
+        if (stationId != null) artworkBytesCache[userKey(stationId)]?.let { return it }
+        return artworkBytesCache[name]
+    }
 
     private fun fetchBitmap(u: String): Bitmap? {
         var conn: HttpURLConnection? = null

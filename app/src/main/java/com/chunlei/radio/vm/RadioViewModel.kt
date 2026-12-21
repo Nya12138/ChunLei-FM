@@ -691,9 +691,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
         PlaybackService.refreshFavButton()
         // 台标 → 通知/原子岛封面：异步取图标，拿到后刷新正在播放项元数据（封面从主题波形换成台标）
-        if (StationIcon.cachedArtworkBytes(st.name) == null) {
+        if (StationIcon.cachedArtworkBytes(st.name, st.id) == null) {
             viewModelScope.launch {
-                val bmp = runCatching { StationIcon.load(st.name, st.prov) }.getOrNull()
+                val bmp = runCatching { StationIcon.load(st.name, st.prov, st.id) }.getOrNull()
                 if (bmp != null && currentStation?.id == st.id) {
                     runCatching { refreshMediaMetadata() }
                 }
@@ -830,7 +830,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         .setArtist(artistOf(st))
         .apply {
             // 有台标的台：通知 / 原子岛 / 锁屏封面用台标；无台标回退主题波形封面
-            val logoBytes = StationIcon.cachedArtworkBytes(st.name)
+            val logoBytes = StationIcon.cachedArtworkBytes(st.name, st.id)
             if (logoBytes != null) {
                 setArtworkData(logoBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
             } else {
@@ -846,6 +846,27 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         })
         .build()
 
+
+    /** 用户手动设置电台图标（本地图片/网络图片均可）：立即生效于列表与通知/灵动岛封面 */
+    fun setStationIcon(st: Station, bmp: android.graphics.Bitmap) {
+        StationIcon.setCustom(st.id, st.name, bmp)
+        messages.tryEmit("已更新「${st.name}」的电台图标")
+        if (currentStation?.id == st.id) runCatching { refreshMediaMetadata() }
+    }
+
+    /** 恢复自动台标（删除自定义图标，重新按名匹配 fanmingming/live 图标库 / RB favicon） */
+    fun clearStationIcon(st: Station) {
+        StationIcon.clearCustom(st.id, st.name)
+        messages.tryEmit("已恢复「${st.name}」的自动台标")
+        if (currentStation?.id == st.id) {
+            viewModelScope.launch {
+                val bmp = runCatching { StationIcon.load(st.name, st.prov, st.id) }.getOrNull()
+                if (bmp != null && currentStation?.id == st.id) runCatching { refreshMediaMetadata() }
+            }
+        } else {
+            runCatching { refreshMediaMetadata() }
+        }
+    }
 
     // ============================================================ 线路 / 主源管理
 
