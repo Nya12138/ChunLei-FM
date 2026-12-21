@@ -36,6 +36,7 @@ import com.chunlei.radio.data.GlobalStream
 import com.chunlei.radio.data.RoamDialApi
 import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
+import com.chunlei.radio.data.StationIcon
 import com.chunlei.radio.data.StreamProbe
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.Station
@@ -180,11 +181,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ 全球电台（RoamDial / Radio Browser / GeoNames）
     private var worldLoc: WorldLoc? = null
     private var globalJob: Job? = null
+    /** 变体台（高清 / HLS）被合并到主台后的 id 重定向：变体 id → 主台 id */
+    @Volatile
+    private var aliasIds: Map<String, String> = emptyMap()
+
+    private fun alias(id: String?): String? = if (id == null) null else (aliasIds[id] ?: id)
+
     private var globalSeq = 0
     private var globalQueue: List<GlobalStation> = emptyList()
     private var globalCurrent: GlobalStation? = null
 
     init {
+        StationIcon.init(application)
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
@@ -314,7 +322,84 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
         }
-        return out
+        // 合并同台变体（「安徽交通广播」「安徽交通广播 高清」「安徽交通广播（HLS）」等）为一个台，源合并
+        val merged = mergeVariants(out)
+        aliasIds = merged.second
+        return merged.first
+    }
+
+    /** 变体后缀（去掉后同名视为同一个台） */
+    private val variantSuffixes = listOf(
+        "（HLS）", "(HLS)", "（hls）", "(hls)",
+        " 高清", "高清", "（高清）", "(高清)",
+        " 标清", "标清", "（标清）", "(标清)",
+        " 超清", "超清", " 低清", "低清",
+        " HLS", "HLS", " HD", "HD",
+        "（低码率）", "(低码率)", " 低码率", "低码率",
+    )
+
+    private fun variantBase(name: String): String {
+        var s = name.trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (suf in variantSuffixes) {
+                if (s.length > suf.length && s.endsWith(suf, ignoreCase = true)) {
+                    s = s.dropLast(suf.length).trim()
+                    changed = true
+                }
+            }
+        }
+        return s
+    }
+
+    /**
+     * 合并同台变体：中国台按「省份 + 变体基名」分组，组内多于 1 个时：
+     *  主台优先取与基名完全一致的那个（否则取名字最短的），其余台的源并入主台的 url/alts，
+     *  被合并掉的台 id 记录到 alias 映射（收藏 / 最近 / 预设 / 上次播放自动指向主台）。
+     * 全球台（world=true）不合并。
+     */
+    private fun mergeVariants(list: List<Station>): Pair<List<Station>, Map<String, String>> {
+        val groups = LinkedHashMap<String, MutableList<Station>>()
+        val order = ArrayList<String>()
+        for (st in list) {
+            val key = if (st.world) "w|" + st.id else {
+                val base = variantBase(st.name)
+                // 只有存在后缀变体（原名 ≠ 基名）或只有基名时才参与本地合并分组
+                "l|" + st.prov + "|" + base.lowercase(Locale.US)
+            }
+            val g = groups[key]
+            if (g == null) {
+                groups[key] = ArrayList<Station>().also { it.add(st) }
+                order.add(key)
+            } else g.add(st)
+        }
+        val out = ArrayList<Station>(list.size)
+        val alias = HashMap<String, String>()
+        for (k in order) {
+            val g = groups[k] ?: continue
+            if (g.size <= 1) {
+                out.add(g[0])
+                continue
+            }
+            val base = variantBase(g[0].name)
+            val main = g.firstOrNull { it.name.trim() == base } ?: g.minByOrNull { it.name.length } ?: g[0]
+            val urls = LinkedHashSet<String>()
+            for (s in g) {
+                if (s.url.startsWith("http")) urls.add(s.url)
+                s.alts.forEach { if (it.startsWith("http")) urls.add(it) }
+            }
+            val clean = urls.distinct().take(6)
+            val newMain = if (clean.isEmpty()) main else main.copy(
+                url = clean.first(),
+                alts = clean.drop(1).ifEmpty { main.alts },
+            )
+            out.add(newMain)
+            for (s in g) {
+                if (s.id != main.id) alias[s.id] = main.id
+            }
+        }
+        return out to alias
     }
 
     private fun rebuildAll() {
@@ -366,9 +451,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 provs = db.provinces,
                 provOrder = db.provOrder,
                 geo = store.geo,
-                favs = store.favs.toSet(),
-                recent = store.recent.toList(),
-                presets = store.presets.toList(),
+                favs = store.favs.map { alias(it) ?: it }.toSet(),
+                recent = store.recent.map { alias(it) ?: it }.distinct().toList(),
+                presets = store.presets.map { it?.let { id -> alias(id) ?: id } },
                 hidden = hidden,
                 deleted = deleted,
                 dead = store.dead.toMap(),
@@ -388,14 +473,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun restoreLast() {
-        val st = _ui.value.all.firstOrNull { it.id == store.last } ?: return
+        val st = _ui.value.all.firstOrNull { it.id == alias(store.last) } ?: return
         currentStation = st
         _ui.update { it.copy(current = st) }
         // 标记：服务连接后自动续播上次的电台
         autoPlayPending = true
     }
 
-    private fun station(id: String?): Station? = if (id == null) null else _ui.value.all.firstOrNull { it.id == id }
+    private fun station(id: String?): Station? = if (id == null) null else _ui.value.all.firstOrNull { it.id == (alias(id) ?: id) }
 
     /** 省名；全球电台 / 全球收藏用 ISO 国家码作 prov 时返回 GeoNames 本地化国家名 */
     fun provName(id: String): String = db.provName(id).ifBlank {
@@ -602,6 +687,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
         PlaybackService.refreshFavButton()
+        // 台标 → 通知/原子岛封面：异步取图标，拿到后刷新正在播放项元数据（封面从主题波形换成台标）
+        if (StationIcon.cachedArtworkBytes(st.name) == null) {
+            viewModelScope.launch {
+                val bmp = runCatching { StationIcon.load(st.name, st.prov) }.getOrNull()
+                if (bmp != null && currentStation?.id == st.id) {
+                    runCatching { refreshMediaMetadata() }
+                }
+            }
+        }
         val c = controller
         if (c == null) {
             pendingStation = st
@@ -732,8 +826,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         .setTitle(st.name)
         .setArtist(artistOf(st))
         .apply {
-            artworkBytes(store.theme)?.let { bytes ->
-                setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            // 有台标的台：通知 / 原子岛 / 锁屏封面用台标；无台标回退主题波形封面
+            val logoBytes = StationIcon.cachedArtworkBytes(st.name)
+            if (logoBytes != null) {
+                setArtworkData(logoBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+            } else {
+                artworkBytes(store.theme)?.let { bytes ->
+                    setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
             }
         }
         .setExtras(Bundle().apply {
@@ -845,8 +945,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             else -> ""
         }
 
-        // 渠道 1：Radio Browser（多镜像，优先）
-        if (!st.id.startsWith("g-rd-")) {
+        // 渠道 1：Radio Browser（多镜像，优先）——按台名查询，对任何 id 形态（含 g-rd- 本地台）都执行
+        run {
             runCatching {
                 var added = false
                 for (q in queries) {
@@ -865,7 +965,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // 渠道 2：GitHub Radio Playlists（AlonDrilich/radio-playlists，按国家 m3u）
-        if (!st.id.startsWith("g-rd-")) {
+        run {
             runCatching {
                 val table = RadioPlaylistsM3u.load(if (cc.isNotEmpty()) cc else "CN")
                 if (table.isNotEmpty()) {
@@ -880,7 +980,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
 
         // 渠道 3：RoamDial（合并同台多条记录的全部 streams）
-        if (st.id.startsWith("g-rd-")) {
+        if (st.id.startsWith("g-rd-") && st.world) {
+            // 真正的全球台：目录里是 id 直取，没有名字搜索
             runCatching { fetchFreshUrls(st) }.getOrNull()?.forEach { if (it.startsWith("http")) out.add(it.trim()) }
         } else {
             for (q in queries) {
@@ -1374,7 +1475,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (store.favs.contains(id)) store.favs.remove(id) else store.favs.add(id)
         store.save()
         // 只更新收藏集合，不重建全量列表（refresh() 会重建 5 万台对象，太慢）
-        _ui.update { it.copy(favs = store.favs.toSet()) }
+        _ui.update { it.copy(favs = store.favs.map { alias(it) ?: it }.toSet()) }
         // 通知栏 / 灵动岛 / 锁屏的心形按钮跟随收藏状态
         PlaybackService.refreshFavButton()
     }
