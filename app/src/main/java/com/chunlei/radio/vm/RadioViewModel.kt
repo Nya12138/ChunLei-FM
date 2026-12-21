@@ -589,6 +589,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 选台并播放 */
     /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
+        // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
+        val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L
         // 最近播放记录
         store.recent.remove(st.id)
         store.recent.add(0, st.id)
@@ -602,9 +604,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller
         if (c == null) {
             pendingStation = st
+            if (unheard) autoFetchFastest(st)
             return
         }
         reallyPlay(st)
+        if (unheard) autoFetchFastest(st)
     }
 
     private fun reallyPlay(st: Station) {
@@ -741,10 +745,20 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 线路 / 主源管理
 
-    private fun writeStationSources(st: Station, newUrl: String, newAlts: List<String>, manual: Boolean = false) {
+    private fun writeStationSources(
+        st: Station, newUrl: String, newAlts: List<String>, manual: Boolean = false,
+        syncAt: Long? = null, syncFrom: String? = null,
+    ) {
         if (st.custom) {
             val i = store.custom.indexOfFirst { it.id == st.id }
-            if (i >= 0) store.custom[i] = store.custom[i].copy(url = newUrl, alts = newAlts)
+            if (i >= 0) {
+                val cur = store.custom[i]
+                store.custom[i] = cur.copy(
+                    url = newUrl, alts = newAlts,
+                    syncAt = syncAt ?: cur.syncAt,
+                    syncFrom = syncFrom ?: cur.syncFrom,
+                )
+            }
         } else {
             val prev = store.overrides[st.id]
             store.overrides[st.id] = Override(
@@ -755,8 +769,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 freq = prev?.freq,
                 // 自动获取/切换的源不算手动修改（不标「已自定义」）；只有手动输入地址才置 manual
                 synced = !manual,
-                syncAt = prev?.syncAt,
-                syncFrom = prev?.syncFrom,
+                syncAt = syncAt ?: prev?.syncAt,
+                syncFrom = syncFrom ?: prev?.syncFrom,
                 manual = manual,
             )
         }
@@ -807,12 +821,24 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 能拿到全部候选流地址；探测选出可用主源，其余存为备用，最多 6 个。
      */
     /**
-     * 获取多个源：RoamDial 同一个台常有多条记录（如「安徽音乐广播」与「安徽音乐广播（HLS）」、
-     * 「CNR-1 中国之声」返回 4 条流）。这里把多个近似匹配站点的 streams 全部合并去重（最多 6 条），
-     * 再并上现有候选兜底。
+     * 获取多个源（多渠道）：
+     *  渠道 1 RoamDial：同台常有多条记录（如「安徽音乐广播」+「安徽音乐广播（HLS）」），合并多个近似匹配站点的全部 streams
+     *  渠道 2 Radio Browser（多镜像）：按台名搜索，合并相近台的 url_resolved
+     *  渠道 3 本台已有候选 + StreamStore 缓存兜底
+     * 去重后最多 6 条。
      */
     private suspend fun fetchMultiSources(st: Station): List<String> {
         val out = LinkedHashSet<String>()
+        val norm = { s: String ->
+            s.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "")
+                .replace(Regex("\\s+"), "").lowercase(Locale.US)
+        }
+        val base = norm(st.name)
+        val queries = LinkedHashSet<String>()
+        queries.add(st.name)
+        queries.add(st.name.replace("（HLS）", "").replace("(HLS)", "").trim())
+
+        // 渠道 1：RoamDial
         if (st.id.startsWith("g-rd-")) {
             runCatching { fetchFreshUrls(st) }.getOrNull()?.forEach { if (it.startsWith("http")) out.add(it.trim()) }
         } else {
@@ -821,14 +847,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 st.prov.length == 2 -> st.prov.uppercase(Locale.US)
                 else -> ""
             }
-            val norm = { s: String ->
-                s.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "")
-                    .replace(Regex("\\s+"), "").lowercase(Locale.US)
-            }
-            val base = norm(st.name)
-            val queries = LinkedHashSet<String>()
-            queries.add(st.name)
-            queries.add(st.name.replace("（HLS）", "").replace("(HLS)", "").trim())
             for (q in queries) {
                 val list = runCatching { RoamDialApi.search(q, country, "", "", "", 10) }.getOrNull()
                     ?: runCatching { RoamDialApi.search(q, "", "", "", "", 10) }.getOrNull()
@@ -848,26 +866,101 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (out.isNotEmpty()) break
             }
         }
+
+        // 渠道 2：Radio Browser（多镜像）
+        if (!st.id.startsWith("g-rd-")) {
+            runCatching {
+                val cc = if (st.prov == "cn") "CN" else ""
+                var added = false
+                for (q in queries) {
+                    if (added) break
+                    val list = RadioBrowserApi.search(q, cc, "", 12)
+                        .ifEmpty { if (cc.isNotEmpty()) RadioBrowserApi.search(q, "", "", 12) else emptyList() }
+                    val matched = list.filter { g ->
+                        val n = norm(g.name)
+                        n.isNotEmpty() && base.isNotEmpty() && (n.contains(base) || base.contains(n))
+                    }.take(3)
+                    for (g in matched) {
+                        if (g.urlResolved.startsWith("http") && out.add(g.urlResolved.trim())) added = true
+                    }
+                }
+            }
+        }
+
+        // 渠道 3：已有候选兜底
         st.candidates.forEach { out.add(it.trim()) }
         return out.filter { it.startsWith("http://") || it.startsWith("https://") }.distinct().take(6)
     }
 
+    /** 并发测速：按 (可用优先, 延迟升序) 排序；Triple(url, ok, ms) */
+    private suspend fun rankBySpeed(urls: List<String>): List<Triple<String, Boolean, Long>> = coroutineScope {
+        urls.map { u ->
+            async {
+                val r = runCatching { LinkProbe.check(u, 5000) }.getOrNull()
+                Triple(u, r?.ok == true, r?.ms ?: 99_999L)
+            }
+        }.awaitAll().sortedWith(compareBy<Triple<String, Boolean, Long>>({ if (it.second) 0 else 1 }, { it.third }))
+    }
+
+    private fun hostOf(url: String): String =
+        url.substringAfter("://").substringBefore('/').take(46)
+
+    /**
+     * 重新获取多个源（挂起版，供线路弹层等待后刷新列表）：
+     * 多渠道抓取 → 全部并发测速 → 最快且可用的作为主源，其余按速度排序存备用；结果缓存标记 syncAt。
+     */
     suspend fun refetchSources(st: Station): String {
         val target = station(st.id) ?: st
         val urls = fetchMultiSources(target)
         if (urls.isEmpty()) return "获取失败：未找到可用的源"
-        var primary = urls.first()
-        for (u in urls) {
-            val r = runCatching { LinkProbe.check(u, 5000) }.getOrNull()
-            if (r != null && r.ok) { primary = u; break }
-        }
-        val alts = urls.filter { it != primary }.take(6)
-        writeStationSources(target, primary, alts)
+        val ranked = rankBySpeed(urls)
+        val best = ranked.firstOrNull { it.second } ?: ranked.first()
+        val ordered = ranked.map { it.first }
+        val primary = best.first
+        val alts = ordered.filter { it != primary }.take(6)
+        writeStationSources(target, primary, alts, manual = false, syncAt = System.currentTimeMillis(), syncFrom = "多源测速")
         bufferStrikes.remove(target.id)
         bufferWatch?.cancel()
         refresh()
         _ui.update { it.copy(bufferWarn = it.bufferWarn - target.id) }
-        return "获取成功：共 ${urls.size} 个源，已保存（主源：${primary.take(40)}）"
+        val speedNote = if (best.second) "最快 ${best.third}ms @${hostOf(primary)}" else "全部超时，暂用第 1 个"
+        return "获取成功：共 ${urls.size} 个源，已测速（$speedNote）"
+    }
+
+    private val autoFetched = HashSet<String>()
+
+    /**
+     * 首次点击「没听过」的电台：自动获取所有渠道的源 → 并发测速 → 默认使用最快源（若当前播的不是最快源则切过去重播）。
+     */
+    private fun autoFetchFastest(st: Station) {
+        autoFetched.add(st.id)
+        viewModelScope.launch {
+            messages.tryEmit("首次收听「${st.name}」：正在自动获取全部源并测速…")
+            val urls = runCatching { fetchMultiSources(st) }.getOrNull().orEmpty()
+            if (urls.isEmpty()) {
+                messages.tryEmit("未找到「${st.name}」的可用源，先用当前地址播放")
+                return@launch
+            }
+            val ranked = rankBySpeed(urls)
+            val best = ranked.firstOrNull { it.second } ?: ranked.first()
+            val ordered = ranked.map { it.first }
+            val primary = best.first
+            val alts = ordered.filter { it != primary }.take(6)
+            val cur = station(st.id) ?: st
+            writeStationSources(cur, primary, alts, manual = false, syncAt = System.currentTimeMillis(), syncFrom = "自动测速")
+            refresh()
+            messages.tryEmit(
+                if (best.second) "已自动选择最快源（${best.third}ms @${hostOf(primary)}，共 ${urls.size} 个源）"
+                else "自动测速全部超时，暂用第 1 个源（共 ${urls.size} 个源）"
+            )
+            // 当前还在播这个台，且正在播的不是最快源 → 切到最快源重播（autoFetched 已记录，不会循环触发）
+            if (currentStation?.id == st.id && _ui.value.playback != Playback.PAUSED) {
+                val playing = cands.getOrNull(candIdx)
+                if (playing != primary) {
+                    station(st.id)?.let { play(it) }
+                }
+            }
+        }
     }
 
     // ---------- 缓冲卡顿监测：同一台连续卡顿 ≥ 2 次 → 提示更换主源

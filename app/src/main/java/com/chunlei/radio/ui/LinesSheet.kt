@@ -64,7 +64,7 @@ fun LinesSheet(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "共 ${sources.size} 个源，第 1 个为主源。可重新获取多个源；点「设为主源」立即切换并用新主源重播。",
+                "共 ${sources.size} 个源（按速度排序，第 1 个为主源）。可重新获取多个源（RoamDial + Radio Browser 多渠道，自动测速选最快）；点「设为主源」立即切换并重播。",
                 color = theme.sheetMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
             )
             if (stIn.id in state.bufferWarn) {
