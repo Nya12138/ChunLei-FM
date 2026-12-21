@@ -142,6 +142,7 @@ fun ActionSheet(
     onToast: (String) -> Unit,
     onCopy: (String) -> Unit,
     onLines: (Station) -> Unit = {},
+    onIcon: (Station) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val fav = st.id in state.favs
@@ -166,6 +167,10 @@ fun ActionSheet(
                 ) { vm.syncOneStation(st); onDismiss() }
             }
             ActRow(theme, GlyphKind.BOOKMARK, "线路 / 主源管理", sub = "共 ${st.candidates.size} 个源 · 可切换主源") { onLines(st) }
+            ActRow(
+                theme, GlyphKind.EDIT, "设置电台图标",
+                sub = if (com.chunlei.radio.data.StationIcon.hasCustom(st.id)) "已自定义图标" else "默认：自动台标库",
+            ) { onIcon(st) }
             ActRow(theme, GlyphKind.EDIT, if (st.builtin) "重新配置线路 / 改名" else "编辑电台", sub = if (st.edited) "已自定义" else null) { onEdit(st) }
             ActRow(theme, GlyphKind.COPY, "复制流地址", sub = st.url.take(24) + if (st.url.length > 24) "…" else "") {
                 onCopy(st.url); onToast("已复制流地址")
