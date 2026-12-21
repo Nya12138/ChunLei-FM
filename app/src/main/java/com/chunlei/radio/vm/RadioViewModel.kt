@@ -20,6 +20,7 @@ import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.DeadInfo
 import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.GlobalApi
+import com.chunlei.radio.data.CnrSatellite
 import com.chunlei.radio.data.CnGeo
 import com.chunlei.radio.data.GlobalCatalog
 import com.chunlei.radio.data.GlobalFmt
@@ -924,7 +925,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 获取多个源（多渠道，按优先级）：
      *  渠道 1 Radio Browser（radio-browser.info 多镜像，优先）：按台名搜索，合并相近台的 url_resolved
-     *  渠道 2 GitHub Radio Playlists（AlonDrilich/radio-playlists，每周由 Radio Browser 重建，按国家 m3u）
+     *  渠道 2 GitHub Radio Playlists（AlonDrilich + popocoding，按国家 m3u）
+     *  渠道 2.5 央广卫星 CDN（satellitepull.cnr.cn，150 个地方电台编码表）
      *  渠道 3 RoamDial：合并同台多条记录的全部 streams
      *  渠道 4 本台已有候选 + StreamStore 缓存兜底
      * 去重后最多 6 条。
@@ -976,6 +978,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     matched.sortedByDescending { norm(it.first) == base }.take(3)
                         .forEach { (_, u) -> if (u.startsWith("http")) out.add(u.trim()) }
                 }
+            }
+        }
+
+        // 渠道 2.5：央广卫星 CDN（satellitepull.cnr.cn 地方台直播，150 个省市电台编码表）
+        if (!st.world) {
+            runCatching {
+                CnrSatellite.urlsFor(st.name).forEach { u -> if (out.add(u.trim())) { /* added */ } }
             }
         }
 
