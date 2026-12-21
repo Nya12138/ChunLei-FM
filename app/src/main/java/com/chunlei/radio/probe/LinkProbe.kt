@@ -9,13 +9,14 @@ import java.net.SocketTimeoutException
 import java.net.URL
 
 /**
- * 单条直播流可用性检测（原生 HttpURLConnection）。
+ * 单条直播流可用性 + 起播速度检测（原生 HttpURLConnection）。
  * 判定规则：
  *  - HTTP 非 2xx → 失效
- *  - 返回 #EXTM3U → 可用（HLS 播放列表）
- *  - Content-Type 为 mpegurl / audio 系列 / octet-stream / mpeg → 可用
+ *  - 返回 #EXTM3U → 进一步校验：解析变体/媒体列表并抓取第一个分片（≤256 字节），分片 2xx 且非 HTML 才算可用
+ *    （避免“m3u8 秒回 200 但分片 404/无数据”的假可用源被当成最快）
+ *  - 非播放列表：Content-Type 为 mpegurl/audio/octet-stream/mpeg/aac/ogg 或能读到音频字节 → 可用
  *  - 返回 HTML 错误页 → 失效
- *  - 其余能读到数据按可用处理
+ * 耗时 ms 为整条链路（含分片首包）的总时间，用于多源测速排序。
  */
 object LinkProbe {
 
@@ -24,37 +25,121 @@ object LinkProbe {
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
+    private fun open(url: String, timeoutMs: Int): HttpURLConnection =
+        (URL(url).openConnection() as HttpURLConnection).apply {
+            connectTimeout = timeoutMs
+            readTimeout = timeoutMs
+            instanceFollowRedirects = true
+            useCaches = false
+            requestMethod = "GET"
+            setRequestProperty("User-Agent", UA)
+            setRequestProperty("Accept", "*/*")
+            setRequestProperty("Connection", "close")
+        }
+
+    private fun readText(ins: java.io.InputStream, max: Int): String {
+        val buf = ByteArray(max)
+        var total = 0
+        // 最多读两轮，避免流式音频无限阻塞
+        while (total < max) {
+            val n = runCatching { ins.read(buf, total, max - total) }.getOrDefault(-1)
+            if (n <= 0) break
+            total += n
+            val s = String(buf, 0, total, Charsets.UTF_8)
+            if (s.contains("#EXTM3U") && (s.contains("#EXTINF") || s.contains("#EXT-X-STREAM-INF") || total >= 2048)) break
+        }
+        return String(buf, 0, total, Charsets.UTF_8)
+    }
+
+    private fun resolve(base: String, rel: String): String {
+        if (rel.startsWith("http://") || rel.startsWith("https://")) return rel
+        val i = base.lastIndexOf('/')
+        val prefix = if (i >= 0) base.substring(0, i + 1) else ""
+        return prefix + rel.removePrefix("/")
+    }
+
+    private fun firstUri(playlist: String, base: String, wantVariant: Boolean): String? {
+        val lines = playlist.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (wantVariant) {
+            val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
+            if (i >= 0) {
+                val next = lines.drop(i + 1).firstOrNull { !it.startsWith("#") } ?: return null
+                return resolve(base, next)
+            }
+            return null
+        }
+        val uri = lines.firstOrNull { !it.startsWith("#") } ?: return null
+        return resolve(base, uri)
+    }
+
     suspend fun check(url: String, timeoutMs: Int = 8000): ProbeResult {
         return withContext(Dispatchers.IO) {
             val t0 = SystemClock.elapsedRealtime()
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                    connectTimeout = timeoutMs
-                    readTimeout = timeoutMs
-                    instanceFollowRedirects = true
-                    useCaches = false
-                    requestMethod = "GET"
-                    setRequestProperty("User-Agent", UA)
-                    setRequestProperty("Accept", "*/*")
-                    setRequestProperty("Connection", "close")
-                }
+                conn = open(url, timeoutMs)
                 val code = conn.responseCode
                 val ct = (conn.contentType ?: "").lowercase()
-                val ms = SystemClock.elapsedRealtime() - t0
                 if (code < 200 || code > 299) {
-                    return@withContext ProbeResult(false, code, "HTTP $code", ms)
+                    return@withContext ProbeResult(false, code, "HTTP $code", SystemClock.elapsedRealtime() - t0)
+                }
+                val head = runCatching { conn.inputStream.use { readText(it, 4096) } }.getOrDefault("")
+                val playlist = head.contains("#EXTM3U", ignoreCase = true) || ct.contains("mpegurl")
+                if (playlist) {
+                    runCatching { conn.disconnect() }
+                    var pl = head
+                    var base = url
+                    var variantOk = false
+                    // 主播放列表 → 取第一个变体播放列表（最多两层）
+                    var depth = 0
+                    while (depth < 2) {
+                        val variant = firstUri(pl, base, wantVariant = true)
+                        if (variant == null) break
+                        variantOk = true
+                        var c2: HttpURLConnection? = null
+                        val vtext = try {
+                            c2 = open(variant, timeoutMs)
+                            if (c2.responseCode !in 200..299) return@withContext ProbeResult(false, c2.responseCode, "变体列表不可用", SystemClock.elapsedRealtime() - t0)
+                            c2.inputStream.use { readText(it, 4096) }
+                        } catch (e: Exception) {
+                            return@withContext ProbeResult(false, 0, "变体列表超时", SystemClock.elapsedRealtime() - t0)
+                        } finally {
+                            runCatching { c2?.disconnect() }
+                        }
+                        if (!vtext.contains("#EXTM3U", ignoreCase = true)) {
+                            return@withContext ProbeResult(false, 0, "变体列表无效", SystemClock.elapsedRealtime() - t0)
+                        }
+                        pl = vtext
+                        base = variant
+                        depth++
+                    }
+                    // 抓取第一个媒体分片，验证真的能拿到数据
+                    val seg = firstUri(pl, base, wantVariant = false)
+                        ?: return@withContext ProbeResult(false, 0, "播放列表无分片", SystemClock.elapsedRealtime() - t0)
+                    var c3: HttpURLConnection? = null
+                    try {
+                        c3 = open(seg, timeoutMs)
+                        val sc = c3.responseCode
+                        if (sc < 200 || sc > 299) {
+                            return@withContext ProbeResult(false, sc, "分片不可用", SystemClock.elapsedRealtime() - t0)
+                        }
+                        val buf = ByteArray(256)
+                        val n = runCatching { c3.inputStream.use { it.read(buf) } }.getOrDefault(-1)
+                        val segHead = if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim() else ""
+                        if (n <= 0) return@withContext ProbeResult(false, sc, "分片无数据", SystemClock.elapsedRealtime() - t0)
+                        if (segHead.startsWith("<")) return@withContext ProbeResult(false, sc, "分片返回网页", SystemClock.elapsedRealtime() - t0)
+                        return@withContext ProbeResult(true, sc, "", SystemClock.elapsedRealtime() - t0)
+                    } catch (e: Exception) {
+                        return@withContext ProbeResult(false, 0, "分片超时", SystemClock.elapsedRealtime() - t0)
+                    } finally {
+                        runCatching { c3?.disconnect() }
+                    }
                 }
 
-                val buf = ByteArray(256)
-                val n = runCatching { conn.inputStream.read(buf) }.getOrDefault(-1)
-                val head = if (n > 0) String(buf, 0, n, Charsets.UTF_8).trim() else ""
-
-                val playlist = head.contains("#EXTM3U", ignoreCase = true)
-                val html = head.startsWith("<") && !playlist
+                val html = head.trim().startsWith("<")
                 val typeOk = ct.contains("mpegurl") || ct.contains("audio") || ct.contains("octet-stream") ||
-                    ct.contains("mpeg") || ct.contains("aac") || ct.contains("ogg")
-                val ok = playlist || (!html && (typeOk || n > 0))
+                    ct.contains("mpeg") || ct.contains("aac") || ct.contains("ogg") || ct.contains("mp2t")
+                val ok = !html && (typeOk || head.isNotEmpty())
                 val note = when {
                     ok -> ""
                     html -> "返回网页"
