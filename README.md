@@ -22,7 +22,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.23.0（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.23.1（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
@@ -116,7 +116,7 @@
 
 ### 4. 定位自动筛选本地省市级电台
 - 冷启动定位一次（每次进程启动只做一次，旋转不重复）：主动请求系统定位权限 → `LocationManager` 系统定位（无 Google 依赖；网络定位精度 ≤100m 直接采用，否则 GPS 择优；缓存位置只认 2 分钟内且 ≤200m；省界用真实多边形判定）→ 失败/拒绝时（首次安装/无定位）退回 IP 定位（三家接口并行 + 省份多数一致校验，标注「网络位置，可能不准」）→ 再失败自动海外位置兜底。点击头部「定位」胶囊或「管理 → 定位与地区 → 重新定位」可手动获取；管理页可手动选择省/市或清除定位；手动选择的地区冷启动不覆盖。定位结果含来源/精度/时间并随备份持久化。
-- 离线匹配：省用 CnGeo 真实省界多边形（`cn_provinces.json` 31 省边界；只认多边形，海外坐标不误判为中国省）；GPS 经纬度→地级市用 `assets/cn_city_centers.json`（359 个地级市中心点，名称与 `cn_areas.json` 的 city 口径一致；缺失/直辖市退回内置城市点）；IP 的县级市名经 `CnGeo.areaOf` 归到地级市。天气/海拔类数据不依赖。
+- 离线匹配：省用 CnGeo 真实省界多边形（`cn_provinces.json` 31 省边界；只认多边形，海外/港澳台坐标不误判为中国省，直接交给 IP / 全球位置兜底）；GPS 经纬度先做 **WGS-84 → GCJ-02** 对齐，再用**地级市边界多边形点入判定**（`assets/cn_city_polygons.json`：364 条地级面 = 360 个地级行政区 + 京津沪渝直辖市 `city=""`；ECharts china-cities.json 解码后 Douglas-Peucker `eps=0.003°`（约 300m）简化，莱芜并入济南，跳过台港澳；名称与 `cn_areas.json` 的 city 口径一致；后台线程异步加载，定位判定前最多等 1.5s，未就绪/未命中退回地面中心点 `cn_city_centers.json`（359 个），直辖市不回退区县名）；IP 的县级市名经 `CnGeo.areaOf` 归到地级市。地级市边界数据由 `tools/build_city_polygons.py` 生成，仅用于本地归属判定，商用/再分发请自行确认上游数据许可。
 
 ### 5. 一键体检 · 失效电台重新配置
 - 「管理 → 电台体检」或首页「管理」：并发 6 路探测当前列表 + 已标记失效的台；进度条实时显示（体检并发独立，不与播放测速池共用；弱网时建议避免体检与全量同步同时进行）。
@@ -199,6 +199,7 @@ WangLuoDianTai/
 │  ├─ build_dataset.py             # 合并开源电台清单 → assets/stations.json（--probe 实测）
 │  ├─ make_car_ui_v3.py            # 车机模式四主题六屏设计稿（Pillow 生成 PNG + 动效 GIF）
 │  ├─ _gen_areas.py                # 生成 assets/cn_areas.json（省/市/区县 3,356 条）
+│  ├─ build_city_polygons.py       # 生成 assets/cn_city_polygons.json（地级市边界点入判定，ECharts 数据解码+简化）
 │  ├─ build_world_geo.py           # GeoNames → assets/world_geo.json（国家/城市，离线）
 │  ├─ make_icons.py                # 四套主题图标（SDF 抗锯齿，纯标准库生成 PNG）
 │  ├─ gen_notif_res.py             # 生成通知控制台的 drawable / layout / 矢量图标

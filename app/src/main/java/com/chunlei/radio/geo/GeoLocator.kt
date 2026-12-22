@@ -38,6 +38,7 @@ class GeoLocator(context: Context, private val db: RadioDb) {
         const val CACHE_MAX_ACCURACY_M = 200f                // 且精度 ≤200m，避免用旧/粗位置
         const val GOOD_ACCURACY_M = 100f                     // 网络定位够准就直接用，不再等 GPS
         const val NETWORK_TIMEOUT_MS = 4000L
+        val MUNICIPALITIES = setOf("beijing", "tianjin", "shanghai", "chongqing")
     }
 
     fun hasLocationPermission(): Boolean {
@@ -89,14 +90,24 @@ class GeoLocator(context: Context, private val db: RadioDb) {
         }
     }
 
-    /** 经纬度 → 省市：省用 CnGeo 真实省界多边形（只认多边形，海外/境外不误判）；市用 CnGeo 地级市中心点（与电台 city 口径一致） */
-    private fun fromLocation(loc: Location): GeoLoc? {
-        val provOverride = runCatching { CnGeo.provByRing(loc.latitude, loc.longitude) }.getOrNull()?.takeIf { it.isNotBlank() }
-        val base = db.match(loc.latitude, loc.longitude, provOverride) ?: return null
-        val city = if (provOverride != null) {
-            CnGeo.nearestPrefectureCity(provOverride, loc.latitude, loc.longitude).ifBlank { base.city }
+    /**
+     * 经纬度 → 省市：省用 CnGeo 真实省界多边形、市用 CnGeo 地级市边界点入判定。
+     * 边界/中心点数据为 GCJ-02，先把 WGS-84 的 GPS 坐标换算对齐；**只认省界多边形结果**——海外/港澳台等
+     * 不在 31 省多边形内的坐标直接返回 null（交给 IP / 全球位置兜底），不再走 bbox 兜底以免误判成邻近省份。
+     * 直辖市（京津沪渝）city 统一为空串（与本地台口径一致），边界未命中也不回退到区县名。
+     */
+    private suspend fun fromLocation(loc: Location): GeoLoc? {
+        val (gLat, gLon) = runCatching { CnGeo.wgs84ToGcj02(loc.latitude, loc.longitude) }.getOrNull() ?: (loc.latitude to loc.longitude)
+        val prov = runCatching { CnGeo.provByRing(gLat, gLon) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return null
+        CnGeo.awaitCityPolys(1500)
+        val base = db.match(loc.latitude, loc.longitude, prov)
+            ?: GeoLoc(prov = prov, city = "", lat = loc.latitude, lon = loc.longitude, src = "gps")
+        val city = if (prov in MUNICIPALITIES) {
+            CnGeo.cityByPoly(prov, gLat, gLon) ?: ""
         } else {
-            base.city
+            // 优先地级市边界点入；边界简化/未加载时退回最近城市中心点
+            CnGeo.cityByPoly(prov, gLat, gLon)
+                ?: CnGeo.nearestPrefectureCity(prov, gLat, gLon).ifBlank { base.city }
         }
         return base.copy(
             city = city,

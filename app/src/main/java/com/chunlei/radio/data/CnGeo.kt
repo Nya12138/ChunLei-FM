@@ -3,7 +3,14 @@ package com.chunlei.radio.data
 import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * 中国省份归属（**真实省界多边形，不是 bbox 近似**）。
@@ -119,6 +126,61 @@ object CnGeo {
             }
             map
         }.getOrDefault(emptyMap())
+
+        // 5) 地级市边界多边形（GCJ-02；ECharts china-cities.json 简化后）：坐标点入判定 → 精确归属地级市
+        //    文件约 2.8MB（17 万顶点），放到后台线程异步加载，不阻塞首屏；GeoLocator 判定前会 awaitCityPolys(≤1.5s)
+        //    未就绪/加载失败时 cityByPoly 返回 null 自动退回中心点兜底
+        val polyCtx = context.applicationContext
+        runCatching {
+            Thread {
+                try {
+                    cityPolys = parseCityPolys(polyCtx)
+                } catch (_: Throwable) {
+                } finally {
+                    cityPolyReady.complete(Unit)
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        }.onFailure { cityPolyReady.complete(Unit) }
+    }
+
+    private fun parseCityPolys(context: Context): Map<String, List<CityPoly>> {
+        val text = context.assets.open("cn_city_polygons.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val arr = JSONObject(text).optJSONArray("cities") ?: JSONArray()
+        val map = HashMap<String, MutableList<CityPoly>>()
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONArray(i) ?: continue
+            val city = c.optString(0)
+            val prov = c.optString(1)
+            val rarr = c.optJSONArray(2) ?: continue
+            val rings = ArrayList<Ring>(rarr.length())
+            for (j in 0 until rarr.length()) {
+                val fa = rarr.optJSONArray(j) ?: continue
+                val n = fa.length()
+                if (n < 8) continue
+                val flat = FloatArray(n)
+                var minX = Float.MAX_VALUE
+                var minY = Float.MAX_VALUE
+                var maxX = -Float.MAX_VALUE
+                var maxY = -Float.MAX_VALUE
+                for (k in 0 until n) {
+                    val v = fa.optDouble(k, 0.0).toFloat()
+                    flat[k] = v
+                    if ((k and 1) == 0) {
+                        if (v < minX) minX = v
+                        if (v > maxX) maxX = v
+                    } else {
+                        if (v < minY) minY = v
+                        if (v > maxY) maxY = v
+                    }
+                }
+                rings.add(Ring(flat, minX, minY, maxX, maxY))
+            }
+            if (rings.isNotEmpty()) map.getOrPut(prov) { ArrayList() }.add(CityPoly(city, rings))
+        }
+        return map
     }
 
     private fun inRing(x: Float, y: Float, ring: Ring): Boolean {
@@ -215,6 +277,58 @@ object CnGeo {
         val set = LinkedHashSet<String>()
         for (a in areas) if (a.prov == provId && a.city.isNotBlank()) set.add(a.city)
         return set.toList().sorted()
+    }
+
+    /**
+     * 地级市边界点入判定（入参坐标须与边界数据同为 GCJ-02）：
+     * 命中返回该市名（直辖市为 ""），未命中（边界简化/海岛的极端情况）返回 null 交给中心点兜底。
+     */
+    fun cityByPoly(provId: String, lat: Double, lon: Double): String? {
+        val list = cityPolys[provId] ?: return null
+        val x = lon.toFloat()
+        val y = lat.toFloat()
+        for (cp in list) {
+            for (r in cp.rings) {
+                if (x < r.minX || x > r.maxX || y < r.minY || y > r.maxY) continue
+                if (inRing(x, y, r)) return cp.city
+            }
+        }
+        return null
+    }
+
+    /**
+     * WGS-84（GPS/系统定位）→ GCJ-02（本项目边界/中心点数据坐标系，源自国内地图数据）。
+     * 境外坐标原样返回。偏移约 300~600m，用于点入判定前先对齐。
+     */
+    fun wgs84ToGcj02(lat: Double, lon: Double): Pair<Double, Double> {
+        if (lon < 72.004 || lon > 137.8347 || lat < 0.8293 || lat > 55.8271) return lat to lon
+        val x = lon - 105.0
+        val y = lat - 35.0
+        val dLat = transformLat(x, y)
+        val dLon = transformLon(x, y)
+        val radLat = lat / 180.0 * PI
+        var magic = sin(radLat)
+        magic = 1 - 0.00669342162296594323 * magic * magic
+        val sqrtMagic = sqrt(magic)
+        val mgLat = (dLat * 180.0) / ((6378245.0 * (1 - 0.00669342162296594323)) / (magic * sqrtMagic) * PI)
+        val mgLon = (dLon * 180.0) / (6378245.0 / sqrtMagic * cos(radLat) * PI)
+        return (lat + mgLat) to (lon + mgLon)
+    }
+
+    private fun transformLat(x: Double, y: Double): Double {
+        var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * 2.0 / 3.0
+        ret += (20.0 * sin(y * PI) + 40.0 * sin(y / 3.0 * PI)) * 2.0 / 3.0
+        ret += (160.0 * sin(y / 12.0 * PI) + 320.0 * sin(y * PI / 30.0)) * 2.0 / 3.0
+        return ret
+    }
+
+    private fun transformLon(x: Double, y: Double): Double {
+        var ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * 2.0 / 3.0
+        ret += (20.0 * sin(x * PI) + 40.0 * sin(x / 3.0 * PI)) * 2.0 / 3.0
+        ret += (150.0 * sin(x / 12.0 * PI) + 300.0 * sin(x / 30.0 * PI)) * 2.0 / 3.0
+        return ret
     }
 
     /** 省份 id + 最近城市名（一次算完，避免重复遍历） */
@@ -321,6 +435,18 @@ object CnGeo {
     private class CityCenter(val name: String, val lat: Double, val lon: Double)
 
     private var cityCenters: Map<String, List<CityCenter>> = emptyMap()
+
+    private class CityPoly(val city: String, val rings: List<Ring>)
+
+    @Volatile
+    private var cityPolys: Map<String, List<CityPoly>> = emptyMap()
+
+    /** 地级市边界多边形后台加载完成信号（定位判定前最多等 1.5s，失败/超时退回中心点兜底） */
+    private val cityPolyReady = CompletableDeferred<Unit>()
+
+    suspend fun awaitCityPolys(timeoutMs: Long = 1500) {
+        runCatching { withTimeoutOrNull(timeoutMs) { cityPolyReady.await() } }
+    }
 
     /**
      * 从电台名做关键字匹配，得到 (地级市, 省份 id)。
