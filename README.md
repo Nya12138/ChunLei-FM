@@ -15,7 +15,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.21.1（开发期版本号以 `app/build.gradle.kts` 为准，部署时统一升）
+- minSdk 24 / targetSdk 35 / versionName 1.22.0（版本以 `app/build.gradle.kts` 为准）
 
 ---
 

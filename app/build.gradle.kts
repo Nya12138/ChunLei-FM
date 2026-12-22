@@ -12,8 +12,8 @@ android {
         applicationId = "com.chunlei.radio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 54
-        versionName = "1.21.1"
+        versionCode = 55
+        versionName = "1.22.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
