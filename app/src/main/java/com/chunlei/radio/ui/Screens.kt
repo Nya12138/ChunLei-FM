@@ -176,15 +176,19 @@ private fun LazyListScope.stationItems(
     onMore: (Station) -> Unit,
     onPlay: ((Station) -> Unit)? = null,
 ) {
+    // 点击行：播放队列 = 当前页面列表（像音乐软件：点哪个列表里的台，上下台就在那个列表内循环）
+    val play: (Station) -> Unit = onPlay ?: { st -> vm.play(st, list) }
+    // 「更多」菜单：记下该行所在列表，菜单里「立即播放」据此确定播放队列
+    val more: (Station) -> Unit = { st -> vm.noteRowMenuList(list); onMore(st) }
     if (theme.isGlass || theme.isHalo) {
         val chunks = list.chunked(12)
         itemsIndexed(chunks, key = { ci, chunk -> "c-" + (chunk.firstOrNull()?.id ?: ci) }) { ci, chunk ->
             ListCard(theme, Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
-                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, onMore, onPlay = onPlay) }
+                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, more, onPlay = play) }
             }
         }
     } else {
-        itemsIndexed(list, key = { _, st -> st.id }) { i, st -> StationListItem(theme, state, vm, st, i, onMore, onPlay = onPlay) }
+        itemsIndexed(list, key = { _, st -> st.id }) { i, st -> StationListItem(theme, state, vm, st, i, more, onPlay = play) }
     }
 }
 
@@ -375,8 +379,7 @@ fun HomePage(
             else -> full
         }
     }
-    // 上一个/下一个电台：在当前首页芯片显示的这个列表内循环切换
-    LaunchedEffect(filtered) { vm.setNavScope(filtered) }
+    // 上一个/下一个电台：按「点播所在列表」的播放队列切换（见 VM stepStation），此处不再随页面变化改队列
     LazyColumn(state = listState, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
         item(key = "head") {
             Column(Modifier.padding(horizontal = 16.dp)) {
@@ -463,8 +466,8 @@ fun HomePage(
             }
         } else {
             stationItems(theme, state, vm, filtered, onMore, onPlay = { st ->
-                // 首页点击：直接播放当前电台（不再跳到收藏 / 历史页）
-                vm.play(st)
+                // 首页点击：直接播放当前电台（不再跳到收藏 / 历史页）；播放队列 = 当前首页芯片的列表
+                vm.play(st, filtered)
             })
         }
     }
@@ -498,7 +501,6 @@ fun AllPage(
     }
     // 流式加载：滑到距底 8 项时自动加载下一批（虚拟化由 LazyColumn 保证）
     val allListState = rememberLazyListState()
-    LaunchedEffect(list) { vm.setNavScope(list) }
     LaunchedEffect(allListState, hasMore, list.size) {
         snapshotFlow {
             val info = allListState.layoutInfo
@@ -586,7 +588,6 @@ fun FavPage(
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(favs) { vm.setNavScope(favs) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp)) {
         item(key = "h_fav") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的收藏", sub = "${favs.size}") } }
         if (favs.isEmpty()) {
@@ -610,7 +611,6 @@ fun CustomPage(
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LaunchedEffect(list) { vm.setNavScope(list) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 118.dp)) {
         item(key = "sec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的自定义电台", sub = "${list.size}") } }
         if (list.isEmpty()) {

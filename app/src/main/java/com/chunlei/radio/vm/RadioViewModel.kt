@@ -78,6 +78,9 @@ import java.util.Locale
 
 enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
 
+/** 播放队列持久化上限（防止「全部」页超大列表把本地状态 JSON 撑爆；超出部分仅本次运行内有效） */
+private const val MAX_PLAY_QUEUE_PERSIST = 4000
+
 data class ScanState(
     val running: Boolean = false,
     val done: Int = 0,
@@ -174,15 +177,38 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
     private var watchdog: Job? = null
-    /** 当前页面/筛选列表的电台 id（上一个/下一个在该列表内循环；由各页面 UI 设置） */
+    /**
+     * 播放队列：最近一次点播时所在列表的电台 id（像音乐软件：从哪个列表点的台，队列就是那个列表）。
+     * 上一个/下一个只在该队列内循环，切到别的页面不会改变队列；随 RadioStore.playQueue 持久化。
+     */
     @Volatile
     private var navScopeIds: List<String> = emptyList()
+    /** 最近打开行「更多」菜单时所在列表的 id（菜单里点「立即播放」据此确定播放队列） */
+    @Volatile
+    private var rowMenuQueueIds: List<String> = emptyList()
 
-    fun setNavScope(stations: List<Station>) {
-        val ids = stations.map { it.id }
-        if (ids == navScopeIds) return
-        navScopeIds = ids
+    /** 行「更多」被点击：记录该行所在列表（只记候选队列，不改当前播放队列） */
+    fun noteRowMenuList(stations: List<Station>) {
+        val ids = stations.map { it.id }.filter { it.isNotBlank() }.distinct()
+        if (ids.isNotEmpty()) rowMenuQueueIds = ids
     }
+
+    /** 设置播放队列并同步写入 store（随 play 里的 scheduleSave 落盘） */
+    private fun applyPlayQueue(ids: List<String>) {
+        val clean = ids.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty() || clean == navScopeIds) return
+        navScopeIds = clean
+        store.playQueue.clear()
+        store.playQueue.addAll(clean.take(MAX_PLAY_QUEUE_PERSIST))
+    }
+
+    /** 操作菜单「立即播放」：按打开菜单时所在列表定播放队列（该列表不含此台时保持原队列，由 stepStation 回退本地队列） */
+    fun playFromMenu(st: Station) {
+        val hint = rowMenuQueueIds
+        if (hint.contains(st.id)) applyPlayQueue(hint)
+        play(st)
+    }
+
     private var epgJob: Job? = null
     private var epgStationId: String = ""
     private var epgSeq: Int = 0
@@ -361,6 +387,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             worldLoc = worldGeo.fromGeo(store.geo, provIds)
             StreamStore.load(application)
             refresh()
+            // 恢复上次点播所在列表作为播放队列（重启后「上一个/下一个」仍按那个列表切换）
+            runCatching { navScopeIds = store.playQueue.map { alias(it) ?: it }.distinct() }
             withContext(Dispatchers.Main) {
                 restoreLast()
                 maybeAutoPlay()
@@ -917,9 +945,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         fetchRetryCount = 0
     }
 
-    /** 选台并播放 */
-    /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
-    fun play(st: Station) {
+    /**
+     * 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」）。
+     * @param from 点击播放时所在的列表：作为「播放队列」记下（像音乐软件：点了哪个列表里的台，上下台就在那个列表内循环）；
+     *             为空（程序内部续播/重试/切台等）则保持原播放队列不变。
+     */
+    fun play(st: Station, from: List<Station>? = null) {
+        if (from != null && from.isNotEmpty()) {
+            val ids = from.map { it.id }.filter { it.isNotBlank() }
+            applyPlayQueue(if (st.id in ids) ids else listOf(st.id) + ids)
+        }
         candToken++
         pendingMediaStation = null
         playRun++          // 作废上一台残留的 watchdog/arm 计时
@@ -938,6 +973,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         currentStation = st
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
+        // 通知控制台兜底切台队列同步为当前播放队列（点播所在列表）/ 本地队列
+        updateQueue()
         refreshNowProgram(st)
         PlaybackService.refreshFavButton()
         val c = controller
@@ -1617,8 +1654,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun writeBridgeQueue(q: List<Station>) {
+        // 超过 80 条时以当前台为中心环形截取 80 条：保证服务兜底「上一个/下一个」的相邻项仍是队列里的相邻台
+        val n = q.size
+        val win: List<Station> = if (n <= 80) q else {
+            val curIdx = q.indexOfFirst { it.id == currentStation?.id }
+            val start = if (curIdx < 0) 0 else ((curIdx - 40) % n + n) % n
+            List(80) { q[(start + it) % n] }
+        }
         val arr = JSONArray()
-        q.take(80).forEach { st ->
+        win.forEach { st ->
             arr.put(JSONObject().apply {
                 put("id", st.id)
                 put("name", st.name)
@@ -1631,14 +1675,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         RadioBridge.saveQueue(application, arr.toString())
     }
 
-    /** 把当前本地队列快照写给通知控制台兜底切台用；正在播放全球电台时只保留当前台（下一步由全球队列负责） */
+    /** 把当前播放队列快照写给通知控制台兜底切台用；正在播放全球电台时只保留当前台（下一步由全球队列负责） */
     private fun updateQueue() {
         val cur = currentStation
         if (cur != null && cur.id.startsWith("g-")) {
             writeBridgeQueue(listOf(cur))
             return
         }
-        val q = buildLocalQueue()
+        // 优先用播放队列（最近点播所在列表）：与页面/方向盘/通知里的「上一个/下一个」顺序一致；否则本地队列
+        val scoped: List<Station> = if (cur != null && navScopeIds.contains(cur.id)) {
+            val byId = _ui.value.all.associateBy { it.id }
+            navScopeIds.mapNotNull { byId[alias(it) ?: it] }
+        } else emptyList()
+        val q = if (scoped.isNotEmpty()) scoped else buildLocalQueue()
         tuneQueue = q
         writeBridgeQueue(q)
     }
@@ -1664,22 +1713,31 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
     /**
-     * 上一个 / 下一个电台：优先在当前页面（首页芯片、全部筛选、收藏、自定义、车机对应页）的电台列表内循环；
-     * 若当前播放的是不在该列表里的全球电台→按全球队列切；
-     * 否则进入该页面列表的第一个（下一个）/最后一个（上一个）；
-     * 列表为空时回退旧逻辑（本地队列）。
+     * 上一个 / 下一个电台（首页按钮、方向盘、通知控制台、车机、原子岛共用）：
+     * 像音乐软件一样按「播放队列」切换 —— 队列是最近一次点播时所在的列表：
+     *  · 在收藏页点的台 → 队列 = 收藏列表，无论当前看哪个页面，上一台/下一台都在收藏列表里循环；
+     *  · 在首页某芯片 / 中国页筛选结果 / 自定义页 / 车机对应页点的台同理；
+     *  · 当前台在全球页点的 → 按全球队列（当前全球列表）循环；
+     *  · 队列内个别台已失效（找不到）时跳过；队列为空时回退本地队列（老逻辑）。
+     * 注意：与「当前正在浏览的页面」无关（切页面不会改变队列）。
      */
     fun stepStation(dir: Int) {
         val cur = currentStation
         val scope = navScopeIds
         val curInScope = cur != null && scope.contains(cur.id)
         if (curInScope) {
-            if (scope.size <= 1) return
-            val idx = scope.indexOf(cur!!.id)
-            val next = scope[((idx + dir) % scope.size + scope.size) % scope.size]
-            if (next != cur.id) station(next)?.let { play(it) }
+            val n = scope.size
+            if (n <= 1) return
+            var i = scope.indexOf(cur!!.id)
+            for (step in 1 until n) {
+                i = ((i + dir) % n + n) % n
+                val nextId = scope[i]
+                if (nextId == cur.id) continue
+                val next = station(nextId) ?: continue
+                play(next)
+                return
+            }
             return
         }
         if (cur != null && cur.id.startsWith("g-") && globalQueue.isNotEmpty()) {
@@ -1688,13 +1746,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (idx >= 0) {
                 val next = globalQueue[((idx + dir) % globalQueue.size + globalQueue.size) % globalQueue.size]
                 if ("g-${next.source}-${next.id}" != cur.id) playGlobal(next, globalQueue)
-                return
-            }
-        }
-        if (scope.isNotEmpty()) {
-            val target = station(if (dir > 0) scope.first() else scope.last())
-            if (target != null) {
-                play(target)
                 return
             }
         }
@@ -2920,7 +2971,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun importJson(text: String): Boolean {
         val ok = store.importJson(text)
-        if (ok) refresh()
+        if (ok) {
+            refresh()
+            navScopeIds = store.playQueue.map { alias(it) ?: it }.distinct()
+        }
         return ok
     }
 
@@ -2928,6 +2982,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         stopPlayback()
         store.resetAll()
         currentStation = null
+        navScopeIds = emptyList()
+        rowMenuQueueIds = emptyList()
         globalQueue = emptyList()
         globalCurrent = null
         worldLoc = null

@@ -70,7 +70,7 @@ fun StationCardsRow(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         itemsIndexed(list, key = { _, st -> st.id }) { i, st ->
-            StationCard(theme, state, vm, st, i, onClick = { vm.play(st) })
+            StationCard(theme, state, vm, st, i, onClick = { vm.play(st, list) })
         }
     }
 }

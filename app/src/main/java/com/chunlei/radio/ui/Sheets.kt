@@ -158,7 +158,7 @@ fun ActionSheet(
             if (st.id in state.bufferWarn) {
                 ActRow(theme, GlyphKind.WAVE, "最近缓冲较多 · 更换主源", sub = "建议换一个更稳的源") { onLines(st) }
             }
-            ActRow(theme, GlyphKind.PLAY, "立即播放") { vm.play(st); onDismiss() }
+            ActRow(theme, GlyphKind.PLAY, "立即播放") { vm.playFromMenu(st); onDismiss() }
             ActRow(theme, GlyphKind.HEART, if (fav) "取消收藏" else "收藏") { vm.toggleFav(st.id) }
             ActRow(theme, GlyphKind.BOOKMARK, "存为预设（1–6）") { onPreset(st) }
             ActRow(theme, GlyphKind.WAVE, "设置频率", sub = StationFmt.tagOf(st).ifEmpty { "未标注频点" }) { onEditFreq(st) }

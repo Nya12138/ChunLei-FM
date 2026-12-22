@@ -334,10 +334,7 @@ private fun CarHomePage(
             carNowMin = carNowMinute()
         }
     }
-    LaunchedEffect(rightTab, recentList, favList, state.all) {
-        vm.setNavScope(if (rightTab == "fav") favList else if (recentList.isNotEmpty()) recentList else favList)
-    }
-
+    // 播放队列由点播时所在列表决定（VM 维护），不再随右侧「最近收听/收藏」Tab 变化改队列
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         // ---------- 上：左 台名+大频谱 / 右 方块选台
         Row(Modifier.fillMaxWidth().weight(1f)) {
@@ -493,7 +490,7 @@ private fun CarCardRow(
                 isCurrent = state.current?.id == st.id,
                 playing = state.playback == Playback.PLAYING && state.current?.id == st.id,
                 seed = i, fill = true,
-                onClick = { vm.play(st) },
+                onClick = { vm.play(st, list) },
             )
         }
     }
@@ -681,7 +678,7 @@ private fun CarChinaPage(
                     theme, st, provNameMap,
                     state.current?.id == st.id,
                     state.playback == Playback.PLAYING && state.current?.id == st.id,
-                ) { vm.play(st) }
+                ) { vm.play(st, shown) }
             }
             if (hasMore) {
                 items(3) { CarSkeletonRow(theme) }
@@ -706,7 +703,6 @@ private fun CarFavPage(
     provNameMap: Map<String, String>,
     onMore: (Station) -> Unit,
 ) {
-    LaunchedEffect(favs) { vm.setNavScope(favs) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         Text("我的收藏", color = theme.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text("${favs.size} 台 · 点击直接播放", color = theme.muted, fontSize = 11.sp)
@@ -720,7 +716,7 @@ private fun CarFavPage(
                         theme, st, provNameMap,
                         state.current?.id == st.id,
                         state.playback == Playback.PLAYING && state.current?.id == st.id,
-                    ) { vm.play(st) }
+                    ) { vm.play(st, favs) }
                 }
             }
         }
@@ -739,7 +735,6 @@ private fun CarCustomPage(
     onAdd: () -> Unit,
     onMore: (Station) -> Unit,
 ) {
-    LaunchedEffect(customs) { vm.setNavScope(customs) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {
@@ -760,7 +755,7 @@ private fun CarCustomPage(
                     CarStationRow(
                         theme, st, provNameMap, state.current?.id == st.id,
                         state.playback == Playback.PLAYING && state.current?.id == st.id,
-                    ) { vm.play(st) }
+                    ) { vm.play(st, customs) }
                 }
             }
         }

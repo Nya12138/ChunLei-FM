@@ -14,6 +14,8 @@ class RadioStore(context: Context) {
 
     val favs = ArrayList<String>()
     val recent = ArrayList<String>()
+    /** 播放队列：最近一次点播时所在列表的电台 id（上一个/下一个在该队列内循环，与当前浏览页面无关） */
+    val playQueue = ArrayList<String>()
     val presets = ArrayList<String?>(List(6) { null })
     val hidden = HashSet<String>()
     val deleted = HashSet<String>()
@@ -66,6 +68,12 @@ class RadioStore(context: Context) {
 
             val r = o.optJSONArray("recent")
             if (r != null) for (i in 0 until r.length()) recent.add(r.getString(i))
+
+            val pq = o.optJSONArray("playQueue")
+            if (pq != null) for (i in 0 until pq.length()) {
+                val id = pq.optString(i)
+                if (id.isNotBlank()) playQueue.add(id)
+            }
 
             val p = o.optJSONArray("presets")
             if (p != null) for (i in 0 until minOf(6, p.length())) presets[i] = if (p.isNull(i)) null else p.getString(i)
@@ -180,6 +188,7 @@ class RadioStore(context: Context) {
         o.put("v", 1)
         o.put("favs", JSONArray(favs))
         o.put("recent", JSONArray(recent))
+        o.put("playQueue", JSONArray(playQueue))
         o.put("presets", JSONArray().also { arr -> presets.forEach { arr.put(it ?: JSONObject.NULL) } })
         o.put("hidden", JSONArray(hidden.toList()))
         o.put("deleted", JSONArray(deleted.toList()))
@@ -255,6 +264,7 @@ class RadioStore(context: Context) {
     fun resetAll() {
         favs.clear()
         recent.clear()
+        playQueue.clear()
         for (i in 0..5) presets[i] = null
         hidden.clear()
         deleted.clear()
@@ -322,7 +332,7 @@ class RadioStore(context: Context) {
             val backup = toJson()
             try {
                 // 先清空再走 load 逻辑
-                favs.clear(); recent.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear()
+                favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear()
                 uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
                 custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
                 prefs.edit().putString("state", o.toString()).apply()
