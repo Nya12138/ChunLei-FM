@@ -8,6 +8,8 @@ import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -268,6 +270,11 @@ class PlaybackService : MediaSessionService() {
         fun cancelIslandNudge() {
             runCatching { inst?.nudgePlayer?.cancelNudge() }
         }
+
+        /** 当前节目文本（含时间）：仅在会话层伪饰 MediaMetadata.artist，不改底层播放器/不中断音频 */
+        fun updateProgramText(text: String?) {
+            runCatching { inst?.nudgePlayer?.setProgramText(text) }
+        }
     }
 }
 
@@ -330,6 +337,10 @@ private class NudgePlayer(player: Player) : ForwardingPlayer(player) {
     @Volatile
     private var cancelled = false
 
+    /** 当前节目文本（如“节目：一起涛客吧 · 22:00–23:00”），非空时替换会话层 artist（通知/原子岛第二行） */
+    @Volatile
+    private var programText: String? = null
+
     private val restoreRunnable = Runnable {
         if (!cancelled && fakePaused) {
             fakePaused = false
@@ -345,6 +356,35 @@ private class NudgePlayer(player: Player) : ForwardingPlayer(player) {
     override fun removeListener(listener: Player.Listener) {
         singleListeners.remove(listener)
         super.removeListener(listener)
+    }
+
+    private fun decorate(md: MediaMetadata): MediaMetadata {
+        val t = programText
+        if (t.isNullOrBlank()) return md
+        return md.buildUpon().setArtist(t).build()
+    }
+
+    override fun getMediaMetadata(): MediaMetadata = decorate(super.getMediaMetadata())
+
+    override fun getCurrentMediaItem(): MediaItem? {
+        val item = super.getCurrentMediaItem() ?: return null
+        val dec = decorate(item.mediaMetadata)
+        return if (dec === item.mediaMetadata) item else item.buildUpon().setMediaMetadata(dec).build()
+    }
+
+    fun setProgramText(text: String?) = onMain {
+        if (programText == text) return@onMain
+        programText = text
+        val md = getMediaMetadata()
+        val events = Player.Events(
+            androidx.media3.common.FlagSet.Builder().add(Player.EVENT_MEDIA_METADATA_CHANGED).build()
+        )
+        for (l in singleListeners.toList()) {
+            runCatching {
+                l.onMediaMetadataChanged(md)
+                l.onEvents(this, events)
+            }
+        }
     }
 
     override fun isPlaying(): Boolean = if (fakePaused) false else super.isPlaying()

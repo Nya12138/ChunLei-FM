@@ -15,8 +15,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -25,14 +33,18 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.Popup
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.StreamSync
 import com.chunlei.radio.theme.AppTheme
@@ -40,6 +52,7 @@ import com.chunlei.radio.theme.ThemeId
 import com.chunlei.radio.vm.Playback
 import com.chunlei.radio.vm.RadioViewModel
 import com.chunlei.radio.vm.UiState
+import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -144,7 +157,7 @@ private fun InkHero(
         if (state.playback == Playback.ERROR) {
             Text(status, color = theme.danger, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 4.dp))
         }
-        LiveWave(theme, active = playing, loading = loading, modifier = Modifier.fillMaxWidth().height(50.dp).padding(top = 6.dp), bars = 40)
+        LiveWave(theme, active = playing && state.volume > 0.01f, loading = loading, modifier = Modifier.fillMaxWidth().height(50.dp).padding(top = 6.dp), bars = 40)
 
         Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleBtn(theme, GlyphKind.PREV, theme.inkSoft, 40.dp, border = theme.chipBorder, onClick = onPrev)
@@ -156,7 +169,7 @@ private fun InkHero(
             IconBtn(GlyphKind.HEART, if (fav) theme.accent else theme.inkSoft, size = 38.dp, iconSize = 19.dp, filled = fav, onClick = onHeart)
             IconBtn(GlyphKind.MORE, theme.muted, size = 36.dp, iconSize = 18.dp, onClick = onMore)
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -187,7 +200,7 @@ private fun GlassHero(
                 Text(if (playing) "ON AIR" else if (loading) "LOADING" else status, color = theme.primaryInk, fontSize = 9.5.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, maxLines = 1)
             }
         }
-        LiveWave(theme, active = playing, loading = loading, modifier = Modifier.fillMaxWidth().height(36.dp).padding(top = 12.dp), bars = 32)
+        LiveWave(theme, active = playing && state.volume > 0.01f, loading = loading, modifier = Modifier.fillMaxWidth().height(36.dp).padding(top = 12.dp), bars = 32)
         Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             CircleBtn(theme, GlyphKind.PREV, theme.inkSoft, 42.dp, bg = Color(0xB3FFFFFF), border = Color.White, onClick = onPrev)
             Spacer(Modifier.width(12.dp))
@@ -199,7 +212,7 @@ private fun GlassHero(
             Spacer(Modifier.width(8.dp))
             CircleBtn(theme, GlyphKind.MORE, theme.inkSoft, 42.dp, bg = Color(0xB3FFFFFF), border = Color.White, onClick = onMore)
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -242,7 +255,7 @@ private fun SignalHero(
             }
             PlayButton(theme, playing, 60.dp, onClick = onToggle, modifier = Modifier.align(Alignment.TopEnd))
         }
-        LiveWave(theme, active = playing, loading = loading, modifier = Modifier.fillMaxWidth().height(26.dp).padding(top = 6.dp), bars = 34)
+        LiveWave(theme, active = playing && state.volume > 0.01f, loading = loading, modifier = Modifier.fillMaxWidth().height(26.dp).padding(top = 6.dp), bars = 34)
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             ThemedButton(theme, "← 上台", Modifier.weight(1f), BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp, onClick = onPrev)
             ThemedButton(theme, "下台 →", Modifier.weight(1f), BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp, onClick = onNext)
@@ -251,7 +264,7 @@ private fun SignalHero(
                 if (fav) BtnTone.PRIMARY else BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp, onClick = onHeart,
             )
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -311,7 +324,7 @@ private fun HaloHero(
                     Text(name, color = theme.ink, fontSize = 21.sp, fontWeight = FontWeight.Bold, lineHeight = 26.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp).clickable(onClick = onFreq))
                 }
                 Text(sub, color = theme.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
-                EqMini(theme.spectrum, Modifier.padding(top = 8.dp), barWidth = 2.5.dp, height = 14.dp, animating = playing)
+                EqMini(theme.spectrum, Modifier.padding(top = 8.dp), barWidth = 2.5.dp, height = 14.dp, animating = playing && state.volume > 0.01f)
             }
         }
         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -320,6 +333,132 @@ private fun HaloHero(
             CircleBtn(theme, GlyphKind.NEXT, theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, onClick = onNext)
             CircleBtn(theme, GlyphKind.HEART, if (fav) theme.accent2 else theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, filled = fav, onClick = onHeart)
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
     }
 }
+
+// ============================================================ 节目时间条 + 折叠音量
+
+private fun heroNowMinute(): Int {
+    val c = Calendar.getInstance()
+    return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+}
+
+/**
+ * 播放页底部操作区：有当前节目时展示「节目名 + 时间段 + 进度条」（名字与时间加大加粗显眼）；
+ * 原来的音量滑杆默认折叠为一行小按钮，点击展开/收起。
+ */
+@Composable
+private fun HeroVolumeAndProgram(
+    theme: AppTheme,
+    state: UiState,
+    onVolume: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var volOpen by remember { mutableStateOf(false) }
+    var nowMin by remember { mutableIntStateOf(heroNowMinute()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            nowMin = heroNowMinute()
+        }
+    }
+    Column(modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (state.nowProgram.isNotBlank()) {
+                Column(Modifier.weight(1f)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "节目", color = theme.accent, fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Black, letterSpacing = 1.sp,
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            state.nowProgram, color = theme.ink, fontSize = 15.sp, fontWeight = FontWeight.Black,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        if (state.nowProgramTime.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                state.nowProgramTime, color = theme.accent2,
+                                fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    val total = (state.nowProgEnd - state.nowProgStart).coerceAtLeast(1)
+                    val frac = if (state.nowProgStart >= 0 && state.nowProgEnd > state.nowProgStart) {
+                        ((nowMin - state.nowProgStart).toFloat() / total).coerceIn(0f, 1f)
+                    } else 0f
+                    Box(
+                        Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                            .background(theme.muted.copy(alpha = 0.25f)),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(Brush.horizontalGradient(listOf(theme.accent, theme.accent2))),
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            // 音量按钮（参考音乐 App：圆形图标按钮，点击弹出悬浮音量窗）
+            Box {
+                Box(
+                    Modifier.size(34.dp).clip(CircleShape).background(theme.chipBg)
+                        .clickable { volOpen = true },
+                    contentAlignment = Alignment.Center,
+                ) { SpeakerGlyph(theme.ink, 17.dp) }
+                if (volOpen) {
+                    Popup(
+                        alignment = Alignment.BottomEnd,
+                        offset = IntOffset(0, 8),
+                        onDismissRequest = { volOpen = false },
+                        properties = PopupProperties(focusable = true),
+                    ) {
+                        Column(
+                            Modifier.width(232.dp).clip(RoundedCornerShape(14.dp))
+                                .background(theme.cardBg)
+                                .border(1.dp, theme.chipBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("音量", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.weight(1f))
+                                Text(
+                                    "${(state.volume * 100).toInt().coerceIn(0, 100)}%",
+                                    color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Black,
+                                )
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            VolumeBar(theme, state.volume, onVolume, Modifier.fillMaxWidth(), label = "")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeakerGlyph(tint: Color, size: Dp = 17.dp) {
+    Canvas(Modifier.size(size)) {
+        val u = this.size.minDimension / 24f
+        val body = Path().apply {
+            moveTo(4f * u, 9f * u)
+            lineTo(8f * u, 9f * u)
+            lineTo(13f * u, 5f * u)
+            lineTo(13f * u, 19f * u)
+            lineTo(8f * u, 15f * u)
+            lineTo(4f * u, 15f * u)
+            close()
+        }
+        drawPath(body, tint)
+        val sw = 2f * u
+        drawArc(tint, -45f, 90f, false, topLeft = Offset(12f * u, 8.5f * u), size = Size(7f * u, 7f * u), style = Stroke(sw, cap = StrokeCap.Round))
+        drawArc(tint, -45f, 90f, false, topLeft = Offset(12f * u, 6f * u), size = Size(11f * u, 12f * u), style = Stroke(sw, cap = StrokeCap.Round))
+    }
+}
+

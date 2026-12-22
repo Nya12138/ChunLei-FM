@@ -100,6 +100,8 @@ fun isCurrentRow(state: UiState, st: Station): Boolean =
 fun tagsOf(st: Station, state: UiState): List<Pair<String, Color>> {
     val out = ArrayList<Pair<String, Color>>()
     if (st.id in state.dead) out.add("失效" to Color(0xFFE5484D))
+    // 有云听源的台（云听目录来源 / 同名合并为 yt- id）标注「云听」
+    if (st.id.startsWith("yt-")) out.add("云听" to Color(0xFF2F8BFF))
     if (st.custom) out.add("自定义" to Color(0xFF16A874))
     if (st.edited) out.add("已自定义" to Color(0xFF8E6BFF))
     return out

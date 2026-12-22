@@ -133,6 +133,13 @@ data class UiState(
     val global: GlobalState = GlobalState(),
     /** 缓冲较多、建议更换主源的电台 id 集合 */
     val bufferWarn: Set<String> = emptySet(),
+    /** 当前播出的节目名（云听节目单；查不到为空） */
+    val nowProgram: String = "",
+    /** 当前节目时间段（如 "22:00–23:00"） */
+    val nowProgramTime: String = "",
+    /** 当前节目起止分钟（自 00:00 算，-1 表示无）供进度条使用 */
+    val nowProgStart: Int = -1,
+    val nowProgEnd: Int = -1,
     /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
@@ -167,6 +174,63 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
     private var watchdog: Job? = null
+    private var epgJob: Job? = null
+    private var epgStationId: String = ""
+    private var epgSeq: Int = 0
+
+    /**
+     * 当前节目（云听节目单）轮询：写入 nowProgram/nowProgramTime/进度起止，并同步会话层（通知/原子岛第二行）。
+     *  - 换台才清空旧节目（同台重播不清，避免闪现）；代次 epgSeq 防止被取消的旧协程回写
+     *  - 失败/空结果由 YunTingApi 缓存与旧值回退兜底；按下一个节目边界对齐下一次刷新（15s~5min）
+     */
+    private fun refreshNowProgram(st: Station) {
+        if (epgJob?.isActive == true && epgStationId == st.id) return
+        val changedStation = epgStationId.isNotEmpty() && epgStationId != st.id
+        epgJob?.cancel()
+        epgStationId = st.id
+        val mySeq = ++epgSeq
+        if (changedStation) {
+            _ui.update { it.copy(nowProgram = "", nowProgramTime = "", nowProgStart = -1, nowProgEnd = -1) }
+            PlaybackService.updateProgramText(null)
+        }
+        epgJob = viewModelScope.launch {
+            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            while (isActive) {
+                if (currentStation?.id != st.id) return@launch
+                val today = dayFmt.format(java.util.Date())
+                val days = try {
+                    YunTingApi.epgFor(st.name, st.id, today)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (mySeq != epgSeq || currentStation?.id != st.id) return@launch
+                val cal = java.util.Calendar.getInstance()
+                val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+                val cur = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull { mins >= it.startMin && mins < it.endMin }
+                val newName = cur?.name ?: ""
+                val newTime = cur?.let { "${it.startText}–${it.endText}" } ?: ""
+                if (mySeq == epgSeq && currentStation?.id == st.id) {
+                    _ui.update {
+                        if (it.nowProgram == newName && it.nowProgramTime == newTime) it
+                        else it.copy(
+                            nowProgram = newName,
+                            nowProgramTime = newTime,
+                            nowProgStart = cur?.startMin ?: -1,
+                            nowProgEnd = cur?.endMin ?: -1,
+                        )
+                    }
+                    PlaybackService.updateProgramText(if (cur != null) "节目：${cur.name} · ${cur.startText}–${cur.endText}" else null)
+                }
+                val waitMs = cur?.endMin?.let { end ->
+                    (((end - mins).coerceAtLeast(1)) * 60_000L).coerceIn(15_000L, 300_000L)
+                } ?: 60_000L
+                delay(waitMs)
+            }
+        }
+    }
+
     private var retryJob: Job? = null
     private var retryCount = 0
     private var fetchRetryJob: Job? = null
@@ -301,6 +365,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         if (c.currentMediaItem != null) {
             autoPlayPending = false
+            // 服务已在播放（如从原子岛/通知栏回到应用、ViewModel 重建）：补拉当前节目与时间段
+            currentStation?.let { runCatching { refreshNowProgram(it) } }
             return
         }
         autoPlayPending = false
@@ -336,11 +402,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (name.isEmpty() || !seen.add(name + "|" + e.id)) continue
             val area = CnGeo.areaOf(name)
             val prov = when {
-                e.group == "央广" -> "cn"
-                area != null && area.second.isNotBlank() -> area.second
+                e.group == "央广" || e.group == "总台" -> "cn"
                 CnGeo.isNational(name) -> "cn"
-                e.group.isNotBlank() -> CnGeo.provOf(e.group, name).ifBlank { "other" }
-                else -> "other"
+                area != null && area.second.isNotBlank() -> area.second
+                else -> {
+                    // 云听 group-title 是中文省名（安徽/福建…）：用中文映射；再退回台名里的省名
+                    val g = CnGeo.provIdOfZhGroup(e.group)
+                    if (g.isNotBlank()) g else CnGeo.provFromName(name).ifBlank { "other" }
+                }
             }
             val city = area?.first?.takeIf { it.isNotBlank() } ?: ""
             out.add(
@@ -431,6 +500,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         combined.addAll(out)
         val merged = mergeVariants(combined)
         aliasIds = merged.second
+        // 恢复原逻辑：国内电台全部展示（云听目录台与 RoamDial 目录合并）；有云听源的台在 UI 上标注「云听」标签
         return merged.first
     }
 
@@ -616,6 +686,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                             refresh()
                         }
                     }
+                    currentStation?.let { runCatching { refreshNowProgram(it) } }
                     when {
                         c.playbackState == Player.STATE_BUFFERING -> _ui.update { it.copy(playback = Playback.LOADING) }
                         c.isPlaying -> _ui.update { it.copy(playback = Playback.PLAYING) }
@@ -651,6 +722,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 Player.STATE_READY -> {
                     android.util.Log.e("PlaySrc", "state=READY url=" + (cands.getOrNull(candIdx) ?: "").take(90))
+                    currentStation?.let { runCatching { refreshNowProgram(it) } }
                     watchdog?.cancel()
                     bufferWatch?.cancel()
                     resetRetry()
@@ -815,6 +887,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         currentStation = st
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
+        refreshNowProgram(st)
         PlaybackService.refreshFavButton()
         val c = controller
         if (c == null) {
@@ -1519,6 +1592,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 回到前台：立即撤销伪暂停（恢复为 PLAYING），不影响音频 */
     fun onAppForeground() {
         PlaybackService.cancelIslandNudge()
+        // 保底：从原子岛/通知栏回前台后，若节目丢失（如 ViewModel 重建、转换期间）重拉一次
+        currentStation?.let { st ->
+            if (_ui.value.nowProgram.isBlank() || _ui.value.nowProgramTime.isBlank()) {
+                runCatching { refreshNowProgram(st) }
+            }
+        }
     }
 
     /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
@@ -1594,9 +1673,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         candToken++
         watchdog?.cancel()
         bufferWatch?.cancel()
+        epgJob?.cancel()
+        epgSeq++
+        epgStationId = ""
+        PlaybackService.updateProgramText(null)
         resetRetry()
         runCatching { controller?.stop() }
-        _ui.update { it.copy(playback = Playback.IDLE, playbackNote = "") }
+        _ui.update {
+            it.copy(
+                playback = Playback.IDLE, playbackNote = "",
+                nowProgram = "", nowProgramTime = "", nowProgStart = -1, nowProgEnd = -1,
+            )
+        }
     }
 
     // ============================================================ 音量 / 睡眠定时
@@ -2763,6 +2851,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        epgJob?.cancel()
+        epgSeq++
+        PlaybackService.updateProgramText(null)
         if (netRegistered) {
             runCatching {
                 val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

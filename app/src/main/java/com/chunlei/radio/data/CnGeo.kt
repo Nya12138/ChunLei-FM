@@ -284,6 +284,15 @@ object CnGeo {
      *   「合肥交通信息广播」→ 合肥（市）→ 合肥 / 安徽
      * 长名优先（「呼和浩特」优先于「呼和」）。
      */
+    /** 中文省名/分组名（如云听 group-title「安徽」「福建」「央广」）→ 省份 id */
+    fun provIdOfZhGroup(group: String): String {
+        val t = group.trim()
+        if (t.isBlank()) return ""
+        for ((k, v) in PROV_ZH_ID) if (t == k) return v
+        for ((k, v) in PROV_ZH_ID) if (t.startsWith(k) || t.contains(k)) return v
+        return ""
+    }
+
     fun areaOf(name: String): Pair<String, String>? {
         if (name.isBlank() || areas.isEmpty()) return null
         for (a in areas) {

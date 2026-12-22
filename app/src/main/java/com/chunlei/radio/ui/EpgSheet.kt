@@ -67,21 +67,32 @@ fun EpgSheet(
     onDismiss: () -> Unit,
 ) {
     val st = state.all.firstOrNull { it.id == stIn.id } ?: stIn
-    val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()) }
+    var todayStr by remember { mutableStateOf(SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())) }
     var offset by remember { mutableIntStateOf(0) } // -1 昨天 / 0 今天 / 1 明天
-    val dateStr = remember(offset) { shiftDate(todayStr, offset) }
+    val dateStr = remember(offset, todayStr) { shiftDate(todayStr, offset) }
     var nowMin by remember { mutableIntStateOf(minutesNow()) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
+    var retryKey by remember { mutableIntStateOf(0) }
+    var reqSeq by remember { mutableIntStateOf(0) }
     var programs by remember { mutableStateOf<List<YunTingApi.EpgProgram>>(emptyList()) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(dateStr) {
+    LaunchedEffect(dateStr, retryKey) {
+        val my = ++reqSeq
         loading = true
         failed = false
-        val days = runCatching { YunTingApi.epgFor(st.name, st.id, dateStr) }.getOrDefault(emptyList())
-        programs = days.firstOrNull { it.date == dateStr }?.programs ?: days.firstOrNull()?.programs ?: emptyList()
-        failed = programs.isEmpty()
+        val days = try {
+            YunTingApi.epgFor(st.name, st.id, dateStr)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // 切日被取消：不能把旧请求的空结果写回状态
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        if (my != reqSeq) return@LaunchedEffect
+        val matched = days.firstOrNull { it.date.take(10) == dateStr }?.programs ?: emptyList()
+        programs = matched
+        failed = matched.isEmpty()
         loading = false
         val cur = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
         val idx = if (offset == 0 && programs.isNotEmpty()) {
@@ -90,11 +101,13 @@ fun EpgSheet(
         } else 0
         if (programs.isNotEmpty()) runCatching { listState.scrollToItem(idx.coerceIn(0, programs.size - 1)) }
     }
-    // 每 15 秒刷新一次“现在”，进度条与当前节目高亮跟着走
+    // 每 15 秒刷新一次“现在”/今天日期，进度条与当前节目高亮跟着走（跨午夜也自适应）
     LaunchedEffect(Unit) {
         while (true) {
             delay(15_000)
             nowMin = minutesNow()
+            val newToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+            if (newToday != todayStr) todayStr = newToday
         }
     }
 
@@ -155,18 +168,24 @@ fun EpgSheet(
                     }
                 }
                 failed || programs.isEmpty() -> {
-                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                    Column(
+                        Modifier.fillMaxWidth().height(130.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text(
-                            "该台暂无云听节目单\n（可能不在云听节目库，或当天节目尚未发布）",
+                            "该台暂无云听节目单（可能不在云听节目库，或当天尚未发布 / 网络异常）",
                             color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
                         )
+                        Spacer(Modifier.height(8.dp))
+                        ThemedButton(theme, "重新加载", Modifier.width(110.dp), BtnTone.SECONDARY, height = 34.dp, textSize = 11.sp, onClick = { retryKey++ })
                     }
                 }
                 else -> {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                         itemsIndexed(programs, key = { i, p -> "$i-${p.startMin}-${p.name}" }) { i, p ->
                             val isCur = isToday && i == curIndex
-                            val isPast = isToday && p.endMin <= nowMin
+                            val isPast = offset < 0 || (isToday && p.endMin <= nowMin) // 昨天全部置灰 / 今天已播完置灰
                             val isNext = isToday && curIndex >= 0 && i == curIndex + 1
                             val total = (p.endMin - p.startMin).coerceAtLeast(1)
                             val frac = if (isCur) ((nowMin - p.startMin).toFloat() / total).coerceIn(0f, 1f) else 0f
