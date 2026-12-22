@@ -55,13 +55,24 @@ object RadioPlaylistsM3u {
         return out
     }
 
+    /** 取 #EXTINF 属性之后（引号外的第一个逗号）后的台名 */
+    private fun extinfName(l: String): String {
+        var q = false
+        for (i in l.indices) {
+            val c = l[i]
+            if (c == '"') q = !q
+            if (c == ',' && !q) return l.substring(i + 1).trim()
+        }
+        return l.substringAfterLast(',', "").trim()
+    }
+
     private fun parse(text: String): List<Pair<String, String>> {
         val out = ArrayList<Pair<String, String>>()
         var name: String? = null
         for (raw in text.replace("\r", "").split('\n')) {
             val l = raw.trim()
             if (l.startsWith("#EXTINF")) {
-                name = l.substringAfterLast(',', "").trim().takeIf { it.isNotEmpty() }
+                name = extinfName(l).takeIf { it.isNotEmpty() }
             } else if (l.startsWith("http") && name != null) {
                 out.add(name to l)
                 name = null

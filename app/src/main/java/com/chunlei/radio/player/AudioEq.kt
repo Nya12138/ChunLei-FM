@@ -101,6 +101,9 @@ object AudioEqController {
     }
 
     @Synchronized
+    fun isAttached(): Boolean = eq != null
+
+    @Synchronized
     fun release() { releaseLocked() }
 
     private fun releaseLocked() {

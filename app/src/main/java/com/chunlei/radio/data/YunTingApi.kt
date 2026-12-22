@@ -1,6 +1,10 @@
 package com.chunlei.radio.data
 
+import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -48,6 +52,22 @@ object YunTingApi {
     @Volatile
     private var entriesCache: List<Entry> = emptyList()
 
+    private val tableMutex = Mutex()
+    private val infoCache = ConcurrentHashMap<String, Pair<Long, JSONObject>>()
+    private const val INFO_TTL = 5L * 60 * 1000
+    private const val RADIO_M3U_TTL = 24L * 3600 * 1000
+
+    @Volatile
+    private var cacheDir: File? = null
+
+    fun init(ctx: Context) {
+        if (cacheDir == null) {
+            runCatching { cacheDir = File(ctx.applicationContext.cacheDir, "yunting").apply { mkdirs() } }
+        }
+    }
+
+    private fun m3uFile(): File? = cacheDir?.let { File(it, "radio.m3u") }
+
     private fun now() = System.currentTimeMillis()
 
     /** 云听电台列表（名称 / ID / 分组，用于国内电台目录） */
@@ -69,7 +89,7 @@ object YunTingApi {
         val now = now()
         val cached = urlCache[id]
         if (cached != null && now - cached.first < URL_TTL && cached.second.isNotEmpty()) return@withContext cached.second
-        val info = fetchInfo(id) ?: return@withContext emptyList()
+        val info = infoCached(id) ?: return@withContext emptyList()
         val urls = urlsFromInfo(info)
         if (urls.isNotEmpty()) urlCache[id] = now to urls
         urls
@@ -82,24 +102,49 @@ object YunTingApi {
         val c = mapCache
         if (c.isNotEmpty() && now() - mapAt < MAP_TTL) return c
         val m = withContext(Dispatchers.IO) {
-            for (u in RADIO_M3U_URLS) {
-                val txt = runCatching { fetchText(u) }.getOrNull()
-                if (!txt.isNullOrBlank() && txt.contains("#EXTM3U")) {
-                    val es = parseEntries(txt)
+            tableMutex.withLock {
+                val c2 = mapCache
+                if (c2.isNotEmpty() && now() - mapAt < MAP_TTL) return@withLock c2
+                // 磁盘缓存（24h）
+                val f = m3uFile()
+                if (entriesCache.isEmpty() && f != null && f.exists() && now() - f.lastModified() < RADIO_M3U_TTL) {
+                    val es = runCatching { parseEntries(f.readText()) }.getOrDefault(emptyList())
                     if (es.isNotEmpty()) {
                         entriesCache = es
-                        return@withContext es.associate { it.name to it.id }
+                        val mm = es.associate { it.name to it.id }
+                        mapCache = mm
+                        mapAt = now()
+                        return@withLock mm
                     }
                 }
+                var parsed: Map<String, String> = emptyMap()
+                for (u in RADIO_M3U_URLS) {
+                    val txt = runCatching { fetchText(u) }.getOrNull()
+                    if (!txt.isNullOrBlank() && txt.contains("#EXTM3U")) {
+                        val es = parseEntries(txt)
+                        if (es.isNotEmpty()) {
+                            entriesCache = es
+                            missing.clear()
+                            parsed = es.associate { it.name to it.id }
+                            runCatching {
+                                if (f != null) {
+                                    val tmp = File(f.path + "." + System.nanoTime() + ".tmp")
+                                    tmp.writeText(txt)
+                                    if (!tmp.renameTo(f)) { f.writeText(txt); tmp.delete() }
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
+                if (parsed.isNotEmpty()) {
+                    mapCache = parsed
+                    mapAt = now()
+                }
+                parsed
             }
-            emptyMap<String, String>()
         }
-        if (m.isNotEmpty()) {
-            mapCache = m
-            mapAt = now()
-            return m
-        }
-        return mapCache
+        return if (m.isNotEmpty()) m else mapCache
     }
 
     private fun fetchText(u: String): String {
@@ -173,7 +218,7 @@ object YunTingApi {
         if (exact.isNotEmpty()) return exact.mapNotNull { table[it] }.distinct().take(2)
         val contains = keys.filter { k ->
             val kn = norm(k)
-            vs.any { v -> kn.contains(v) || (v.contains(kn) && kn.length >= 3) }
+            vs.any { v -> v.length >= 2 && kn.contains(v) && (v.length >= 4 || kn.startsWith(v)) || (v.contains(kn) && kn.length >= 4) }
         }.sortedByDescending { it.length }.take(1)
         return contains.mapNotNull { table[it] }.distinct()
     }
@@ -204,6 +249,19 @@ object YunTingApi {
         }
     }
 
+    /** 带 5 分钟缓存的云听信息获取（避免 urlsFor/urlsForId/logoFor 同一 id 反复 POST） */
+    private fun infoCached(id: String): JSONObject? {
+        val now = now()
+        val c = infoCache[id]
+        if (c != null && now - c.first < INFO_TTL && c.second.length() > 0) return c.second
+        val o = fetchInfo(id) ?: return null // 过期后刷新失败就返回 null，避免旧 token 再进 urlCache 被当新地址
+        if (o.length() > 0) {
+            if (infoCache.size > 400) infoCache.clear()
+            infoCache[id] = now to o
+        }
+        return o
+    }
+
     private fun urlsFromInfo(o: JSONObject): List<String> {
         val out = LinkedHashSet<String>()
         for (k in listOf("broadcastPlayUrlHighMp3", "playUrlHigh", "broadcastPlayUrlHigh", "broadcastPlayUrl", "broadcastPlayUrlMp3")) {
@@ -227,7 +285,7 @@ object YunTingApi {
                 out.addAll(cached.second)
                 continue
             }
-            val info = fetchInfo(id) ?: continue
+            val info = infoCached(id) ?: continue
             val urls = urlsFromInfo(info)
             if (urls.isNotEmpty()) {
                 urlCache[id] = now to urls
@@ -251,7 +309,7 @@ object YunTingApi {
             return@withContext null
         }
         for (id in ids) {
-            val info = fetchInfo(id) ?: continue
+            val info = infoCached(id) ?: continue
             val logo = info.optString("broadcastLiveImg", "").trim()
             if (logo.startsWith("http")) {
                 logoCache[name] = logo

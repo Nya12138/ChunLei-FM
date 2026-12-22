@@ -233,6 +233,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     init {
         StationIcon.init(application)
         CcshIptv.init(application)
+        YunTingApi.init(application)
         runCatching {
             val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             cm.registerDefaultNetworkCallback(netCallback)
@@ -250,15 +251,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     eqPreset = AudioEq.preset(application),
                     eqBands = AudioEq.bands(application).toList(),
                 )
-            }
-        }
-
-        // 云听目录（699 台）后台加载，不阻塞首屏；拿到后合并到目录并刷新
-        viewModelScope.launch(Dispatchers.Default) {
-            val yt = runCatching { YunTingApi.entries() }.getOrDefault(emptyList())
-            if (yt.isNotEmpty()) {
-                ytStations = runCatching { buildYtStations(yt) }.getOrDefault(emptyList())
-                withContext(Dispatchers.Main) { runCatching { refresh() } }
             }
         }
 
@@ -283,6 +275,20 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch {
                         runCatching { GlobalCatalog.refresh(application) }
                         refresh()
+                    }
+                }
+            }
+            // 云听目录（699 台）：在世界/中国地理/首屏就绪之后再加载（不与 jCn 竞态、不阻塞首屏）
+            val yt = runCatching { YunTingApi.entries() }.getOrDefault(emptyList())
+            if (yt.isNotEmpty()) {
+                val built = runCatching { buildYtStations(yt) }.getOrDefault(emptyList())
+                withContext(Dispatchers.Main) {
+                    ytStations = built
+                    runCatching { refresh() }
+                    // 上次播放的是云听目录台：当初还没目录导致 restoreLast 没找到，现在补一次
+                    if (currentStation == null && store.last != null) {
+                        restoreLast()
+                        maybeAutoPlay()
                     }
                 }
             }
@@ -671,9 +677,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (isPlaying) {
                 watchdog?.cancel(); resetRetry()
-            } else if (!nudgePausing) {
-                // 不是补发引起的暂停（用户/通知栏/耳机）：取消还没恢复的补发
-                nudgeToken++
             }
         }
 
@@ -732,6 +735,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         if (currentStation == null) return
         if (cands.isEmpty()) return
+        if (_ui.value.playback == Playback.PAUSED) return // 用户暂停：不进入“重试中”
         watchdog?.cancel()
         val run = playRun
         retryCount++
@@ -759,6 +763,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 取流失败（网络异常）时的兜底重试：2s→4s…（上限 10s）反复尝试，直到取到地址或被用户暂停 / 切台 */
     private fun scheduleFetchRetry(st: Station, run: Int) {
         val c = controller ?: return
+        if (_ui.value.playback == Playback.PAUSED) return // 用户已暂停：不把 UI 改回“重试中”
         watchdog?.cancel()
         fetchRetryCount++
         val waitMs = minOf(2000L * fetchRetryCount, 10_000L)
@@ -772,7 +777,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         fetchRetryJob = viewModelScope.launch {
             delay(waitMs)
             if (run != playRun) return@launch
-            if (c.playWhenReady == false) return@launch
+            if (c.playWhenReady == false) {
+                _ui.update { if (it.playback == Playback.LOADING) it.copy(playback = Playback.PAUSED, playbackNote = "") else it }
+                return@launch
+            }
             fetchStreamThenPlay(st)
         }
     }
@@ -790,6 +798,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 选台并播放 */
     /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
+        candToken++
+        playRun++          // 作废上一台残留的 watchdog/arm 计时
+        watchdog?.cancel()
+        bufferWatch?.cancel()
         lastFailedUrl = null
         lastFailedStation = null
         // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
@@ -817,6 +829,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun reallyPlay(st: Station) {
         // 云听目录台（id = yt-{ID}）：直接按云听 ID 实时取多路流（带时效 token）→ 测速 → 最快起播
         if (st.id.startsWith("yt-")) {
+            playRun++
+            watchdog?.cancel()
             _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取云听流…") }
             viewModelScope.launch {
                 val token = ++candToken
@@ -876,6 +890,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  - 内置库缺地址的台：按台名去 RoamDial 查一次
      */
     private fun fetchStreamThenPlay(st: Station) {
+        if (_ui.value.playback == Playback.PAUSED) return // 用户已暂停：不要因联网取流回来自动起播
         val run = ++playRun
         _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取流地址…") }
         viewModelScope.launch {
@@ -909,6 +924,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 scheduleFetchRetry(st, run)
                 return@launch
             }
+            if (_ui.value.playback == Playback.PAUSED) return@launch // 取流期间用户已暂停
             fetchRetryCount = 0
             cands = list
             candIdx = 0
@@ -929,6 +945,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun playCandidate(i: Int) {
         val c = controller ?: return
         val st = currentStation ?: return
+        // 用户已暂停：不要因超时/网络/错误切源把音乐又强行拉起来，也不要改 LOADING 下的状态
+        if (_ui.value.playback == Playback.PAUSED && c.playWhenReady == false) return
         if (i >= cands.size) {
             _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "线路均不可用") }
             return
@@ -1008,8 +1026,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val bmp = runCatching { StationIcon.load(st.name, st.prov, st.id) }.getOrNull()
                 if (bmp != null && currentStation?.id == st.id) runCatching { refreshMediaMetadata() }
             }
-        } else {
-            runCatching { refreshMediaMetadata() }
         }
     }
 
@@ -1234,9 +1250,24 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         // 把失败源从候选列表里排除后再追加到末尾（确保真的降级，而不只是 distinct 保留原位）
         val others = target.candidates.filter { it != curUrl && it != failed }
         val alts = (others + failed).filter { it != curUrl && it.startsWith("http") }.distinct().take(16)
-        writeStationSources(target, curUrl, alts, manual = false)
-        refresh()
+        val nowTs = System.currentTimeMillis()
+        writeStationSources(target, curUrl, alts, manual = false, syncAt = nowTs)
+        val patched = target.copy(url = curUrl, alts = alts, edited = false, syncAt = nowTs)
+        patchStationInState(patched)
         messages.tryEmit("已自动切到可用源并调整为默认主源")
+    }
+
+    /** 仅替换状态里某一个台的对象（不重建全量目录，避免主线程卡顿） */
+    private fun patchStationInState(st: Station) {
+        _ui.update { s ->
+            s.copy(
+                all = s.all.map { if (it.id == st.id) st else it },
+                visible = s.visible.map { if (it.id == st.id) st else it },
+                custom = s.custom.map { if (it.id == st.id) st else it },
+                current = if (s.current?.id == st.id) st else s.current,
+            )
+        }
+        if (currentStation?.id == st.id) currentStation = st
     }
 
     /** 并发测速：按 (可用优先, 延迟升序) 排序；Triple(url, ok, ms) */
@@ -1303,7 +1334,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 else "自动测速全部超时，暂用第 1 个源（共 ${urls.size} 个源）"
             )
             // 当前还在播这个台，且正在播的不是最快源 → 切到最快源重播（autoFetched 已记录，不会循环触发）
-            if (currentStation?.id == st.id && _ui.value.playback != Playback.PAUSED) {
+            if (currentStation?.id == st.id && _ui.value.playback != Playback.PAUSED && controller?.playWhenReady != false) {
                 val playing = cands.getOrNull(candIdx)
                 if (playing != primary) {
                     station(st.id)?.let { play(it) }
@@ -1478,58 +1509,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 切到后台时调用：vivo 原子岛按“播放事件”动态触发（暂停→播放会弹胶囊），
-     * 光“一直在播、再回到桌面”不会重新触发。这里在退后台且正在播放时做一次极短的
-     * pause→play 状态刷新（60ms，不换台不断流），让原子岛/胶囊重新识别为正在播放。
-     */
-    /** 退后台补发“播放事件”的防误恢复控制 */
-    private var nudgeToken = 0
-    private var nudgePausing = false
-    /** 缓冲中切后台的挂起标记（当前不启用，保留字段避免调用处编译失败） */
-    private var pendingBgNudge = false
-
-    /**
-     * 退后台：触发原子岛胶囊。改为“会话层伪暂停”（底层音频不中断，不静音）：
-     * MediaSession 短暂对外报 PAUSED→PLAYING 即可让 vivo 重新收到“正在播放”事件。
+     * 退后台：触发原子岛胶囊 —— 会话层伪暂停（底层音频不中断，不静音）。
      */
     fun onAppBackground() {
-        pendingBgNudge = false
         val c = controller ?: return
         if (c.isPlaying) PlaybackService.nudgeIsland()
     }
 
     /** 回到前台：立即撤销伪暂停（恢复为 PLAYING），不影响音频 */
     fun onAppForeground() {
-        pendingBgNudge = false
         PlaybackService.cancelIslandNudge()
-    }
-
-    /**
-     * 补发一次「播放中」事件：先暂停 NUDGE_PAUSE_MS 再恢复（在前台 onStart 调用）。
-     * vivo 原子岛/原子随身听对状态变化有轮询与异步处理（日志约 3s 一次），
-     * 80ms 的脉冲基本观察不到（所以之前时灵时不灵）；社区通用做法是「暂停一下再播放」就能再弹胶囊，
-     * 这里用约 1.2s 的暂停窗口模拟该路径（不换台、不重建解码器）。
-     */
-    private fun nudgePlayingEvent() {
-        val c = controller ?: return
-        if (!c.isPlaying || !c.playWhenReady) return
-        val token = ++nudgeToken
-        nudgePausing = true
-        runCatching { c.playWhenReady = false }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            nudgePausing = false
-            if (token != nudgeToken) return@postDelayed
-            runCatching {
-                val cc = controller ?: return@postDelayed
-                val stt = cc.playbackState
-                if (stt != Player.STATE_ENDED && stt != Player.STATE_IDLE) cc.playWhenReady = true
-            }
-        }, NUDGE_PAUSE_MS)
-    }
-
-    private fun cancelNudge() {
-        nudgeToken++
-        nudgePausing = false
     }
 
     /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
@@ -1572,11 +1561,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 resetRetry()
                 watchdog?.cancel()
                 bufferWatch?.cancel()
-                cancelNudge()
                 c?.pause()
                 _ui.update { it.copy(playback = Playback.PAUSED) }
             }
-            Playback.PAUSED -> c?.play()
+            Playback.PAUSED -> {
+                val cur = c?.currentMediaItem
+                val stt = c?.playbackState ?: Player.STATE_IDLE
+                val ready = stt == Player.STATE_READY || stt == Player.STATE_BUFFERING
+                if (c != null && cur != null && cur.mediaId == currentStation?.id && ready) c.play()
+                else currentStation?.let { play(it) }
+            }
             Playback.IDLE, Playback.ERROR -> {
                 val target = currentStation
                     ?: station(store.last)
@@ -1597,7 +1591,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopPlayback() {
+        candToken++
         watchdog?.cancel()
+        bufferWatch?.cancel()
         resetRetry()
         runCatching { controller?.stop() }
         _ui.update { it.copy(playback = Playback.IDLE, playbackNote = "") }
@@ -2403,8 +2399,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         const val PAGE_STEP = 60
         /** 单次检索最多保留的命中数（避免 4 万条全进内存） */
         const val CATALOG_HIT_CAP = 5000
-        /** 退后台补发“播放事件”时的暂停时长：需长到能让 vivo 原子组件观察到 PAUSED→PLAYING */
-        const val NUDGE_PAUSE_MS = 1200L
     }
 
     /** 当前结果在主源全量目录里的完整命中数（用于分页） */

@@ -2,6 +2,8 @@ package com.chunlei.radio.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -37,6 +39,8 @@ object CcshIptv {
 
     @Volatile
     private var dir: File? = null
+
+    private val loadMutex = Mutex()
 
     fun init(ctx: Context) {
         if (dir == null) {
@@ -88,6 +92,7 @@ object CcshIptv {
     }
 
     suspend fun load(): Map<String, List<String>> = withContext(Dispatchers.IO) {
+      loadMutex.withLock {
         val now = System.currentTimeMillis()
         val c = cache
         if (c.isNotEmpty() && now - at < TTL) return@withContext c
@@ -116,13 +121,25 @@ object CcshIptv {
             at = now
             runCatching {
                 if (f != null) {
-                    val tmp = File(f.path + ".tmp")
+                    val tmp = File(f.path + "." + System.nanoTime() + ".tmp")
                     tmp.writeText(text)
                     if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
                 }
             }
         }
         cache
+      }
+    }
+
+    /** 取 #EXTINF 属性之后（引号外的第一个逗号）后的台名 */
+    private fun extinfName(l: String): String {
+        var q = false
+        for (i in l.indices) {
+            val c = l[i]
+            if (c == '"') q = !q
+            if (c == ',' && !q) return l.substring(i + 1).trim()
+        }
+        return l.substringAfterLast(',', "").trim()
     }
 
     private fun parse(text: String): Map<String, List<String>> {
@@ -131,9 +148,9 @@ object CcshIptv {
         for (raw in text.replace("\r", "").split('\n')) {
             val l = raw.trim()
             if (l.startsWith("#EXTINF")) {
-                val afterComma = l.substringAfter(',', "").trim()
+                val afterComma = extinfName(l)
                 val tvg = Regex("tvg-name=\"([^\"]+)\"").find(l)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                name = (afterComma.ifEmpty { tvg }).takeIf { it.isNotEmpty() && !it.contains(":") } ?: tvg.takeIf { it.isNotEmpty() }
+                name = afterComma.ifEmpty { tvg }
             } else if (l.startsWith("http") && name != null) {
                 if (isAudio(l)) map.getOrPut(name) { ArrayList() }.add(l)
                 name = null
