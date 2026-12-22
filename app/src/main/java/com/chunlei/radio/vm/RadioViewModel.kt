@@ -1396,8 +1396,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             compareBy<SpeedRank>(
                 { if (it.ok) 0 else 1 },
                 { if (it.ok && it.kbps >= 64) 0 else 1 },
+                { -it.kbps }, // 带宽余量优先（比首包延迟更重要，防限速源中途缓冲）
                 { it.ms },
-                { -it.kbps },
             )
         )
     }
@@ -1412,7 +1412,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val ytOk = usable.firstOrNull { YunTingApi.isYtUrl(it.url) && it.kbps >= 64 }
         val adequate = usable.filter { it.kbps >= 64 }
         return ytOk
-            ?: adequate.minByOrNull { it.ms }
+            ?: adequate.maxByOrNull { it.kbps } // 带宽充足里选吞吐最高（防首包快但被限速到实时的源）
             ?: usable.maxByOrNull { it.kbps }
             ?: ranked.first()
     }
