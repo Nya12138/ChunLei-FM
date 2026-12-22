@@ -43,7 +43,37 @@ object YunTingApi {
     private val logoCache = ConcurrentHashMap<String, String>()
     private val missing = Collections.synchronizedSet(HashSet<String>())
 
+    data class Entry(val name: String, val id: String, val group: String)
+
+    @Volatile
+    private var entriesCache: List<Entry> = emptyList()
+
     private fun now() = System.currentTimeMillis()
+
+    /** 云听电台列表（名称 / ID / 分组，用于国内电台目录） */
+    suspend fun entries(): List<Entry> {
+        val c = entriesCache
+        if (c.isNotEmpty() && now() - mapAt < MAP_TTL) return c
+        table()
+        return entriesCache.ifEmpty { c }
+    }
+
+    /** 是否为云听（radio.cn ytcast/ytlive）流地址 */
+    fun isYtUrl(url: String): Boolean {
+        val u = url.lowercase()
+        return u.contains("radio.cn") && (u.contains("ytcast") || u.contains("ytlive"))
+    }
+
+    /** 按云听 ID 实时取流（供 yt- 开头的云听目录台直接用） */
+    suspend fun urlsForId(id: String): List<String> = withContext(Dispatchers.IO) {
+        val now = now()
+        val cached = urlCache[id]
+        if (cached != null && now - cached.first < URL_TTL && cached.second.isNotEmpty()) return@withContext cached.second
+        val info = fetchInfo(id) ?: return@withContext emptyList()
+        val urls = urlsFromInfo(info)
+        if (urls.isNotEmpty()) urlCache[id] = now to urls
+        urls
+    }
 
     private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
@@ -55,8 +85,11 @@ object YunTingApi {
             for (u in RADIO_M3U_URLS) {
                 val txt = runCatching { fetchText(u) }.getOrNull()
                 if (!txt.isNullOrBlank() && txt.contains("#EXTM3U")) {
-                    val parsed = parseM3u(txt)
-                    if (parsed.isNotEmpty()) return@withContext parsed
+                    val es = parseEntries(txt)
+                    if (es.isNotEmpty()) {
+                        entriesCache = es
+                        return@withContext es.associate { it.name to it.id }
+                    }
                 }
             }
             emptyMap<String, String>()
@@ -86,28 +119,31 @@ object YunTingApi {
         }
     }
 
-    private fun parseM3u(text: String): Map<String, String> {
-        val out = LinkedHashMap<String, String>()
+    private fun parseEntries(text: String): List<Entry> {
+        val out = ArrayList<Entry>()
         val lines = text.replace("\r", "").split('\n')
         var pendingName: String? = null
         var pendingId: String? = null
+        var pendingGroup: String = ""
         val nameRe = Regex("tvg-name=\"([^\"]+)\"")
         val idRe = Regex("id=(\\d+)")
+        val groupRe = Regex("group-title=\"([^\"]*)\"")
         for (raw in lines) {
             val l = raw.trim()
             if (l.startsWith("#EXTINF")) {
                 pendingName = nameRe.find(l)?.groupValues?.getOrNull(1)?.trim()
+                pendingGroup = groupRe.find(l)?.groupValues?.getOrNull(1)?.trim().orEmpty()
                 pendingId = idRe.find(l)?.groupValues?.getOrNull(1)
             } else if (l.startsWith("#")) {
                 continue
             } else if (l.isNotEmpty()) {
                 val id = idRe.find(l)?.groupValues?.getOrNull(1) ?: pendingId
-                if (id != null && pendingName != null) out[pendingName] = id
+                if (id != null && pendingName != null) out.add(Entry(pendingName, id, pendingGroup))
                 pendingName = null
                 pendingId = null
+                pendingGroup = ""
             }
         }
-        // 也支持简写行：url 行里带 ?id= 但没有 tvg-name 的忽略
         return out
     }
 

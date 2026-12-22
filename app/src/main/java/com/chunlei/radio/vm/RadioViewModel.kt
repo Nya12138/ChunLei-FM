@@ -184,6 +184,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ 全球电台（RoamDial / Radio Browser / GeoNames）
     private var worldLoc: WorldLoc? = null
     private var globalJob: Job? = null
+    /** 云听（radio.cn）699 个国内电台目录：台名/台标来自云听，主源默认云听） */
+    @Volatile
+    private var ytStations: List<Station> = emptyList()
+
     /** 变体台（高清 / HLS）被合并到主台后的 id 重定向：变体 id → 主台 id */
     @Volatile
     private var aliasIds: Map<String, String> = emptyMap()
@@ -219,7 +223,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val jCn = async { CnGeo.init(application, db.provinces) }
             val jCat = async { GlobalCatalog.loadCache(application) }
             val jIcon = async { runCatching { LauncherIcons.sync(app, store.theme) } }
+            val jYt = async { runCatching { YunTingApi.entries() }.getOrDefault(emptyList()) }
             jWorld.await(); jCn.await(); jCat.await(); jIcon.await()
+            ytStations = runCatching { buildYtStations(jYt.await()) }.getOrDefault(emptyList())
             val provIds = db.provinces.map { it.id }.toSet()
             worldLoc = worldGeo.fromGeo(store.geo, provIds)
             StreamStore.load(application)
@@ -270,8 +276,51 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  - 其他国家的台：标记 world=true，只在「全球」页与搜索结果里出现。
      * 链接在第一次播放时获取并存本地（名称清单里没有地址）。
      */
+    /** 云听条目 → Station（国内电台，省/市按台名与 group-title 推断） */
+    private fun buildYtStations(list: List<YunTingApi.Entry>): List<Station> {
+        if (list.isEmpty()) return emptyList()
+        val out = ArrayList<Station>(list.size)
+        val seen = HashSet<String>()
+        for (e in list) {
+            val name = e.name.trim()
+            if (name.isEmpty() || !seen.add(name + "|" + e.id)) continue
+            val area = CnGeo.areaOf(name)
+            val prov = when {
+                e.group == "央广" -> "cn"
+                area != null && area.second.isNotBlank() -> area.second
+                CnGeo.isNational(name) -> "cn"
+                e.group.isNotBlank() -> CnGeo.provOf(e.group, name).ifBlank { "other" }
+                else -> "other"
+            }
+            val city = area?.first?.takeIf { it.isNotBlank() } ?: ""
+            out.add(
+                Station(
+                    id = "yt-" + e.id,
+                    name = name,
+                    prov = prov.intern(),
+                    city = city.intern(),
+                    cat = GlobalFmt.catOf("", emptyList()),
+                    url = "",
+                    alts = emptyList(),
+                    src = "yunting",
+                    freq = "",
+                    builtin = true,
+                    custom = false,
+                    edited = false,
+                    verified = false,
+                    world = false,
+                )
+            )
+        }
+        return out
+    }
+
     private fun globalAsStations(): List<Station> {
-        if (!GlobalCatalog.isLoaded) return emptyList()
+        if (!GlobalCatalog.isLoaded) {
+            val m0 = mergeVariants(ytStations)
+            aliasIds = m0.second
+            return m0.first
+        }
         val rows = GlobalCatalog.all()
         val out = ArrayList<Station>(rows.size)
         val catCache = HashMap<String, String>(256)
@@ -326,8 +375,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 )
             )
         }
-        // 合并同台变体（「安徽交通广播」「安徽交通广播 高清」「安徽交通广播（HLS）」等）为一个台，源合并
-        val merged = mergeVariants(out)
+        // 云听目录放前面（同名合并时优先保留云听的官方台名与 yt- id），再接 RoamDial 目录
+        val combined = ArrayList<Station>(ytStations.size + out.size)
+        combined.addAll(ytStations)
+        combined.addAll(out)
+        val merged = mergeVariants(combined)
         aliasIds = merged.second
         return merged.first
     }
@@ -963,6 +1015,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun fetchMultiSources(st: Station): List<String> {
         val out = LinkedHashSet<String>()
+        // 云听自有台（id = yt-{云听ID}）：直接按 ID 实时取流（默认主源优先）
+        if (st.id.startsWith("yt-")) {
+            runCatching { YunTingApi.urlsForId(st.id.removePrefix("yt-")).forEach { u -> out.add(u.trim()) } }
+        }
         val norm = { s: String ->
             s.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "")
                 .replace(Regex("\\s+"), "").lowercase(Locale.US)
@@ -1113,7 +1169,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val urls = fetchMultiSources(target)
         if (urls.isEmpty()) return "获取失败：未找到可用的源"
         val ranked = rankBySpeed(urls)
-        val best = ranked.firstOrNull { it.second } ?: ranked.first()
+        val best = ranked.firstOrNull { it.second && YunTingApi.isYtUrl(it.first) }
+            ?: ranked.firstOrNull { it.second } ?: ranked.first()
         val ordered = ranked.map { it.first }
         val primary = best.first
         val alts = ordered.filter { it != primary }.take(16)
@@ -1141,7 +1198,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             val ranked = rankBySpeed(urls)
-            val best = ranked.firstOrNull { it.second } ?: ranked.first()
+            val best = ranked.firstOrNull { it.second && YunTingApi.isYtUrl(it.first) }
+            ?: ranked.firstOrNull { it.second } ?: ranked.first()
             val ordered = ranked.map { it.first }
             val primary = best.first
             val alts = ordered.filter { it != primary }.take(16)
