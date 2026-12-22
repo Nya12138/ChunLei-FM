@@ -396,7 +396,7 @@ private fun CarHomePage(
                     theme,
                     Modifier.fillMaxWidth().height(132.dp),
                     colors = switchSpec(theme),
-                    bars = 34, live = playing, seed = 3, amp = 0.66f,
+                    bars = 34, live = playing && state.volume > 0.01f, seed = 3, amp = 0.66f,
                 )
             }
 
