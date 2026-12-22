@@ -107,6 +107,18 @@ object CnGeo {
             }
             list
         }.getOrDefault(emptyList())
+
+        // 4) 地级市中心坐标（用于 GPS 经纬度 → 地级市名；名称口径与 cn_areas 的 city 字段一致）
+        cityCenters = runCatching {
+            val text = context.assets.open("cn_city_centers.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val arr = JSONObject(text).optJSONArray("points") ?: JSONArray()
+            val map = HashMap<String, MutableList<CityCenter>>()
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONArray(i) ?: continue
+                map.getOrPut(p.optString(1)) { ArrayList() }.add(CityCenter(p.optString(0), p.optDouble(2), p.optDouble(3)))
+            }
+            map
+        }.getOrDefault(emptyMap())
     }
 
     private fun inRing(x: Float, y: Float, ring: Ring): Boolean {
@@ -145,7 +157,8 @@ object CnGeo {
      * 经纬度 → 省份 id。
      * 先用真实省界多边形精确判定；落在边界外（海面/数据偏差）才退回最近城市所属省。
      */
-    fun provByCoord(lat: Double, lon: Double): String {
+    /** 只按真实省界多边形判定省份（不 fallback 最近城市；海外/境外返回空，避免把海外坐标误判为中国省） */
+    fun provByRing(lat: Double, lon: Double): String {
         if (lat == 0.0 && lon == 0.0) return ""
         val x = lon.toFloat()
         val y = lat.toFloat()
@@ -154,6 +167,13 @@ object CnGeo {
                 if (inRing(x, y, r)) return pid
             }
         }
+        return ""
+    }
+
+    fun provByCoord(lat: Double, lon: Double): String {
+        if (lat == 0.0 && lon == 0.0) return ""
+        val ring = provByRing(lat, lon)
+        if (ring.isNotEmpty()) return ring
         // 兜底：最近城市所属省份（离线近海、边界简化误差时用）
         return nearestCity(lat, lon)?.prov.orEmpty()
     }
@@ -174,6 +194,28 @@ object CnGeo {
     }
 
     fun nearestCityName(lat: Double, lon: Double): String = nearestCity(lat, lon)?.display.orEmpty()
+
+    /** 省内最近地级市名（名称口径与 cn_areas 的 city 字段一致，与电台的 city 字段匹配） */
+    fun nearestPrefectureCity(provId: String, lat: Double, lon: Double): String {
+        val list = cityCenters[provId] ?: return ""
+        var best = ""
+        var bestD = Double.MAX_VALUE
+        for (c in list) {
+            val d = haversine(lat, lon, c.lat, c.lon)
+            if (d < bestD) {
+                bestD = d
+                best = c.name
+            }
+        }
+        return best
+    }
+
+    /** 该省全部地级市名（来自 cn_areas 的 city 字段，与电台归属口径一致；用于手动选择城市） */
+    fun cityNamesOfProv(provId: String): List<String> {
+        val set = LinkedHashSet<String>()
+        for (a in areas) if (a.prov == provId && a.city.isNotBlank()) set.add(a.city)
+        return set.toList().sorted()
+    }
 
     /** 省份 id + 最近城市名（一次算完，避免重复遍历） */
     fun provAndCity(lat: Double, lon: Double): Pair<String, String> {
@@ -275,6 +317,10 @@ object CnGeo {
     private class Area(val key: String, val city: String, val prov: String, val isCounty: Boolean)
 
     private var areas: List<Area> = emptyList()
+
+    private class CityCenter(val name: String, val lat: Double, val lon: Double)
+
+    private var cityCenters: Map<String, List<CityCenter>> = emptyMap()
 
     /**
      * 从电台名做关键字匹配，得到 (地级市, 省份 id)。

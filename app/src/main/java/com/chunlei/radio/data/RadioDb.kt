@@ -15,21 +15,24 @@ class RadioDb private constructor(
     fun province(id: String): Province? = provMap[id]
     fun provName(id: String): String = provMap[id]?.name ?: ""
 
-    /** 经纬度 → 省/市（离线外包矩形 + 最近城市） */
-    fun match(lat: Double, lon: Double): GeoLoc? {
-        var best: Province? = null
-        var bestArea = Double.MAX_VALUE
-        for (p in provinces) {
-            val b = p.bbox ?: continue
-            if (lon >= b[0] && lon <= b[2] && lat >= b[1] && lat <= b[3]) {
-                val area = (b[2] - b[0]).toDouble() * (b[3] - b[1]).toDouble()
-                if (area < bestArea) {
-                    bestArea = area
-                    best = p
+    /** 经纬度 → 省/市（离线：省由 bbox 判定或外部传入更准的省界多边形结果，市取该省最近城市） */
+    fun match(lat: Double, lon: Double, provOverride: String? = null): GeoLoc? {
+        val p: Province? = provOverride?.takeIf { it.isNotBlank() }?.let { province(it) } ?: run {
+            var best: Province? = null
+            var bestArea = Double.MAX_VALUE
+            for (prov in provinces) {
+                val b = prov.bbox ?: continue
+                if (lon >= b[0] && lon <= b[2] && lat >= b[1] && lat <= b[3]) {
+                    val area = (b[2] - b[0]).toDouble() * (b[3] - b[1]).toDouble()
+                    if (area < bestArea) {
+                        bestArea = area
+                        best = prov
+                    }
                 }
             }
+            best
         }
-        val p = best ?: return null
+        if (p == null) return null
         var city = ""
         var bestD = Double.MAX_VALUE
         for (c in p.cities) {

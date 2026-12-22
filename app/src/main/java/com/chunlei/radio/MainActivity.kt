@@ -217,8 +217,17 @@ fun AppRoot(vm: RadioViewModel) {
     }
 
     // ---------------- 权限
-    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
-        vm.locate()
+    val locationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        vm.onLocatePermissionResult(res.values.any { it })
+    }
+    // 定位权限申请：由 VM 的一次性信号驱动（冷启动或点击「重新定位」且无权限时主动弹出）
+    LaunchedEffect(state.requestLocatePermission) {
+        if (state.requestLocatePermission) {
+            vm.consumeLocatePermissionRequest()
+            runCatching {
+                locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+            }.onFailure { vm.onLocatePermissionResult(false) }
+        }
     }
     val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
     val filePickLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -247,15 +256,7 @@ fun AppRoot(vm: RadioViewModel) {
     LaunchedEffect(state.playback) {
         if (state.playback == Playback.LOADING || state.playback == Playback.PLAYING) ensureNotificationPermission()
     }
-    val onLocate: () -> Unit = {
-        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            locationLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-        } else {
-            vm.locate()
-        }
-    }
+    val onLocate: () -> Unit = { vm.locateManually() }
 
     // ---------------- 派生列表
     val provNameMap = remember(state.provs) { state.provs.associate { it.id to it.name } }

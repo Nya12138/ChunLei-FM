@@ -169,6 +169,8 @@ class RadioStore(context: Context) {
                     lat = if (g.has("lat") && !g.isNull("lat")) g.getDouble("lat") else null,
                     lon = if (g.has("lon") && !g.isNull("lon")) g.getDouble("lon") else null,
                     src = g.optString("src", "manual"),
+                    acc = if (g.has("acc") && !g.isNull("acc")) g.getDouble("acc").toFloat() else null,
+                    at = g.optLong("at", 0L),
                 )
             }
             val ls = o.optJSONObject("lastScan")
@@ -236,6 +238,7 @@ class RadioStore(context: Context) {
             o.put("geo", JSONObject().apply {
                 put("prov", g.prov); put("city", g.city); put("src", g.src)
                 put("lat", g.lat ?: JSONObject.NULL); put("lon", g.lon ?: JSONObject.NULL)
+                put("acc", g.acc ?: JSONObject.NULL); put("at", g.at)
             })
         }
         lastScan?.let { s ->

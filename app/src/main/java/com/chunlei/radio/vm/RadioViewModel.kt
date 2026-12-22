@@ -116,6 +116,8 @@ data class UiState(
     val provOrder: Map<String, Int> = emptyMap(),
     val geo: GeoLoc? = null,
     val locating: Boolean = false,
+    /** 一次性信号：请求 UI 主动弹出系统定位权限申请（冷启动 / 点击重新定位时若无权限） */
+    val requestLocatePermission: Boolean = false,
     val favs: Set<String> = emptySet(),
     val recent: List<String> = emptyList(),
     val presets: List<String?> = List(6) { null },
@@ -454,7 +456,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 updateQueue()
                 restoreLast()
                 maybeAutoPlay()
-                autoLocateByIpOnFirstLaunch()
+                autoLocateOnColdStart()
                 // 本地还没有清单（首次安装）→ 后台拉一次；有清单就直接用，不打扰
                 if (!GlobalCatalog.isLoaded) {
                     viewModelScope.launch {
@@ -2552,61 +2554,113 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 定位
 
-    private fun autoLocateByIpOnFirstLaunch() {
-        if (store.geo != null) return
-        viewModelScope.launch {
-            val loc = runCatching { locator.locateByIp() }.getOrNull()
-            if (loc != null) {
-                if (store.geo == null) {
-                    store.geo = loc
-                    worldLoc = worldGeo.fromGeo(loc, db.provinces.map { it.id }.toSet())
-                    store.save()
-                    refresh()
-                    messages.tryEmit("已按网络位置筛选：${regionName(loc)}")
-                }
-                return@launch
-            }
-            // 海外 IP：识别所在国家 / 城市（GeoNames），只更新「全球」位置，不影响本地电台筛选
-            val w = runCatching { locator.locateWorldByIp(worldGeo) }.getOrNull() ?: return@launch
-            worldLoc = w
-            _ui.update { it.copy(world = w) }
+    private var coldStartLocateDone = false
+    private var pendingManualLocate = false
+    /** 定位代次：清除定位 / 手动选择地区 / 新一轮定位会让在途定位结果作废（不覆盖用户操作） */
+    private var locateSeq = 0
+
+    /**
+     * 冷启动定位一次：每次进程启动（ViewModel 首次创建）只尝试一次，与旋转/重组无关。
+     * 有权限 → 系统定位（精度优先）；无权限 → 通知 UI 主动弹出系统权限申请（应用内只有冷启动与点击「重新定位」会触发定位）。
+     * 用户手动选择的地区（src=manual）冷启动不打扰。
+     */
+    fun autoLocateOnColdStart() {
+        if (coldStartLocateDone) return
+        coldStartLocateDone = true
+        if (_ui.value.locating) return
+        if (store.geo?.src == "manual") return
+        if (!locator.hasLocationPermission()) {
+            pendingManualLocate = false
+            _ui.update { it.copy(requestLocatePermission = true) }
+            return
         }
+        startLocate(manual = false)
+    }
+
+    /** 点击「重新定位」/「定位本地」：手动获取（无权限先通知 UI 弹权限申请） */
+    fun locateManually() {
+        if (_ui.value.locating || _ui.value.requestLocatePermission) return
+        if (!locator.hasLocationPermission()) {
+            pendingManualLocate = true
+            _ui.update { it.copy(requestLocatePermission = true) }
+            return
+        }
+        startLocate(manual = true)
+    }
+
+    /** UI 已弹出权限申请：消耗一次性信号（避免重组重复弹） */
+    fun consumeLocatePermissionRequest() {
+        _ui.update { if (it.requestLocatePermission) it.copy(requestLocatePermission = false) else it }
+    }
+
+    /** 系统权限申请结果回调（冷启动 / 手动触发共用） */
+    fun onLocatePermissionResult(granted: Boolean) {
+        val manual = pendingManualLocate
+        pendingManualLocate = false
+        if (granted) {
+            startLocate(manual)
+            return
+        }
+        if (manual) {
+            messages.tryEmit("未授予定位权限，无法使用系统定位")
+        } else if (store.geo == null) {
+            // 冷启动被拒且从未定位过：复用统一起点（无权限跳过系统定位 → IP 兜底，标注网络位置可能不准）
+            startLocate(manual = false)
+        } else {
+            messages.tryEmit("未授予定位权限，继续使用上次定位")
+        }
+    }
+
+    /** 系统定位 →（手动点击或从未定位过）IP 兜底 → 海外兜底；冷启动自动定位不覆盖手动选的地区 */
+    private fun startLocate(manual: Boolean) {
+        if (_ui.value.locating) return
+        val seq = ++locateSeq
+        _ui.update { it.copy(locating = true) }
+        viewModelScope.launch {
+            try {
+                val hadGeo = store.geo != null
+                val gps = runCatching { locator.locateGps() }.getOrNull()
+                if (seq != locateSeq) return@launch // 在途被用户手动选地区/清除定位作废
+                val loc: GeoLoc? = gps ?: if (manual || !hadGeo) runCatching { locator.locateByIp() }.getOrNull() else null
+                if (seq != locateSeq) return@launch
+                if (loc != null) {
+                    val cur = store.geo
+                    if (!manual && cur?.src == "manual") {
+                        messages.tryEmit("已保留手动选择的地区：${regionName(cur)}")
+                    } else {
+                        val changed = cur == null || cur.prov != loc.prov || cur.city != loc.city
+                        applyGeo(loc)
+                        if (manual || changed) messages.tryEmit("已定位：${regionName(loc)}（${locSrcLabel(loc.src)}）")
+                    }
+                } else if (manual || !hadGeo) {
+                    // 系统定位无结果：海外/全球位置兜底（GeoNames 最近城市 + ipwho.is，不改中国省市筛选）
+                    val w = runCatching { locator.locateWorldByIp(worldGeo) }.getOrNull()
+                    if (seq == locateSeq) {
+                        if (w != null) {
+                            worldLoc = w
+                            _ui.update { it.copy(world = w) }
+                            messages.tryEmit("已定位：${w.countryName}${if (w.city.isNotBlank()) " · " + w.city else ""}（网络位置）")
+                        } else if (manual) {
+                            messages.tryEmit("定位失败：请检查定位权限或网络，也可手动选择地区")
+                        }
+                    }
+                } // 冷启动且已有定位：系统定位失败时保留旧值，静默
+            } finally {
+                _ui.update { if (it.locating) it.copy(locating = false) else it }
+            }
+        }
+    }
+
+    private fun applyGeo(loc: GeoLoc) {
+        store.geo = loc
+        worldLoc = worldGeo.fromGeo(loc, db.provinces.map { it.id }.toSet())
+        store.save()
+        refresh()
     }
 
     fun regionName(loc: GeoLoc): String {
         val p = db.provName(loc.prov)
         return if (loc.city.isNotBlank()) "$p · ${loc.city}" else p
-    }
-
-    /** 点击「定位本地」：系统定位 → 失败退回 IP 定位 */
-    fun locate() {
-        if (_ui.value.locating) return
-        _ui.update { it.copy(locating = true) }
-        viewModelScope.launch {
-            var loc: GeoLoc? = null
-            if (locator.hasLocationPermission()) {
-                loc = runCatching { locator.locateGps() }.getOrNull()
-            }
-            if (loc == null) loc = runCatching { locator.locateByIp() }.getOrNull()
-            if (loc != null) {
-                store.geo = loc
-                worldLoc = worldGeo.fromGeo(loc, db.provinces.map { it.id }.toSet())
-                store.save()
-                refresh()
-                messages.tryEmit("已定位：${regionName(loc)}（${locSrcLabel(loc.src)}）")
-            } else {
-                // 海外定位兜底：GeoNames 最近城市 + ipwho.is（不改中国省市筛选）
-                val w = runCatching { locator.locateWorldByIp(worldGeo) }.getOrNull()
-                if (w != null) {
-                    worldLoc = w
-                    _ui.update { it.copy(world = w) }
-                    messages.tryEmit("已定位：${w.countryName}${if (w.city.isNotBlank()) " · ${w.city}" else ""}（网络位置）")
-                } else {
-                    messages.tryEmit("定位失败：请检查定位权限或网络，也可手动选择省份")
-                }
-            }
-            _ui.update { it.copy(locating = false) }
-        }
     }
 
     fun locSrcLabel(src: String): String = when (src) {
@@ -2616,18 +2670,27 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setGeoManual(prov: String, city: String = "") {
-        store.geo = GeoLoc(prov = prov, city = city, src = "manual")
-        worldLoc = worldGeo.fromGeo(store.geo, db.provinces.map { it.id }.toSet())
-        store.save()
-        refresh()
-        messages.tryEmit("已切换到：${regionName(GeoLoc(prov, city))}")
+        locateSeq++ // 在途定位作废
+        val loc = GeoLoc(prov = prov, city = city, src = "manual", at = System.currentTimeMillis())
+        applyGeo(loc)
+        messages.tryEmit("已切换到：${regionName(loc)}")
     }
 
     fun clearGeo() {
+        locateSeq++
         store.geo = null
         worldLoc = null
         store.save()
+        _ui.update { it.copy(world = null) }
         refresh()
+        messages.tryEmit("已清除定位")
+    }
+
+    /** 手动选城市列表：优先 CnGeo 地区表的地级市口径（与电台 city 字段一致），空则退回内置城市点 */
+    fun cityNamesOfProv(prov: String): List<String> {
+        val cl = runCatching { CnGeo.cityNamesOfProv(prov) }.getOrDefault(emptyList())
+        if (cl.isNotEmpty()) return cl
+        return db.province(prov)?.cities?.map { it.name } ?: emptyList()
     }
 
     // ============================================================ 失效检测（体检）

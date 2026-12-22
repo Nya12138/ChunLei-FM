@@ -75,6 +75,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 // ============================================================================
 // 数据与工具
@@ -694,8 +696,95 @@ fun ManagePage(
     val deadList = remember(state.all, state.dead) { state.all.filter { it.id in state.dead } }
     val hiddenList = remember(state.all, state.hidden, state.dead) { state.all.filter { it.id in state.hidden && it.id !in state.dead } }
     val deletedList = remember(state.all, state.deleted) { state.all.filter { it.id in state.deleted } }
+    var geoPickOpen by remember { mutableStateOf(false) }
+    var geoPickProv by remember { mutableStateOf<String?>(null) }
 
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 124.dp)) {
+        // 定位与地区（手动重新定位 / 手动选择地区 / 清除定位）
+        item(key = "geo") {
+            val g = state.geo
+            val geoInfo = if (g == null) {
+                "尚未定位：冷启动或点击「重新定位」时会主动请求系统定位权限；也可手动选择地区。"
+            } else buildString {
+                append("当前：").append(vm.provName(g.prov))
+                if (g.city.isNotBlank()) append(" · ").append(g.city)
+                append("（").append(vm.locSrcLabel(g.src))
+                g.acc?.let { append(" · 精度约 ").append(fmtAcc(it)) }
+                if (g.at > 0) append(" · ").append(fmtTime(g.at))
+                append("）")
+            }
+            ManageCard(theme, "定位与地区", subtitle = if (state.locating) "定位中…" else g?.let { vm.locSrcLabel(it.src) } ?: "未定位") {
+                Text(geoInfo, color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+                if (g?.src == "ip") {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "当前是网络位置（按运营商出口 IP 估算），可能不准；可点「重新定位」用系统定位，或手动选择地区。",
+                        color = theme.muted, fontSize = 11.sp, lineHeight = 16.sp,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                ThemedButton(
+                    theme,
+                    if (state.locating) "定位中…" else "重新定位",
+                    Modifier.fillMaxWidth(), BtnTone.PRIMARY, icon = GlyphKind.PIN,
+                    enabled = !state.locating, height = 44.dp,
+                    onClick = { vm.locateManually() },
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ThemedButton(
+                        theme, if (geoPickOpen) "收起手动选择" else "手动选择地区",
+                        Modifier.weight(1f), BtnTone.SECONDARY, height = 38.dp, textSize = 12.sp,
+                        onClick = { geoPickOpen = !geoPickOpen; geoPickProv = null },
+                    )
+                    if (g != null) {
+                        ThemedButton(
+                            theme, "清除定位", Modifier.weight(1f), BtnTone.SECONDARY, height = 38.dp, textSize = 12.sp,
+                            onClick = { geoPickOpen = false; geoPickProv = null; vm.clearGeo() },
+                        )
+                    }
+                }
+                if (geoPickOpen) {
+                    Spacer(Modifier.height(10.dp))
+                    val provs = state.provs.filter { it.id != "cn" && it.id != "other" }
+                    val pickP = geoPickProv
+                    if (pickP == null) {
+                        Text("选择省份", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(6.dp))
+                        provs.chunked(3).forEach { row ->
+                            Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                row.forEach { p ->
+                                    ThemedButton(theme, p.name, Modifier.weight(1f), BtnTone.SECONDARY, height = 36.dp, textSize = 11.sp, onClick = { geoPickProv = p.id })
+                                }
+                                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                            }
+                        }
+                    } else {
+                        val p = provs.firstOrNull { it.id == pickP }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ThemedButton(theme, "◀ 返回省份", Modifier.width(110.dp), BtnTone.SECONDARY, height = 34.dp, textSize = 11.sp, onClick = { geoPickProv = null })
+                            Text("${p?.name ?: ""} · 选择城市", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (p != null) {
+                            ThemedButton(
+                                theme, "仅选 ${p.name}（不指定城市）", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 36.dp, textSize = 11.sp,
+                                onClick = { geoPickOpen = false; geoPickProv = null; vm.setGeoManual(p.id) },
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            vm.cityNamesOfProv(p.id).chunked(3).forEach { row ->
+                                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    row.forEach { c ->
+                                        ThemedButton(theme, c, Modifier.weight(1f), BtnTone.SECONDARY, height = 36.dp, textSize = 11.sp, onClick = { geoPickOpen = false; geoPickProv = null; vm.setGeoManual(p.id, c) })
+                                    }
+                                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // 体检
         item(key = "scan") {
             ManageCard(theme, "电台体检 · 一键测试") {
@@ -1017,6 +1106,9 @@ private fun AuthorCard(theme: AppTheme, onCopyQq: () -> Unit) {
 
 private fun fmtTime(ts: Long): String =
     java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(ts))
+
+private fun fmtAcc(acc: Float): String =
+    if (acc >= 1000f) String.format(java.util.Locale.US, "%.1f km", acc / 1000f) else "${acc.toInt()} m"
 
 // ============================================================================
 // 主题选择卡

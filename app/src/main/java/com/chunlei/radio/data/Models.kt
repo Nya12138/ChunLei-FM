@@ -45,13 +45,15 @@ data class Province(
     val cities: List<CityCoord>,
 )
 
-/** 定位结果：src = gps / ip / manual */
+/** 定位结果：src = gps / ip / manual；acc 为系统定位精度（米，可空）；at 为定位时间戳（毫秒，0=旧数据/未知） */
 data class GeoLoc(
     val prov: String,
     val city: String = "",
     val lat: Double? = null,
     val lon: Double? = null,
     val src: String = "gps",
+    val acc: Float? = null,
+    val at: Long = 0L,
 )
 
 /** 失效记录 */
