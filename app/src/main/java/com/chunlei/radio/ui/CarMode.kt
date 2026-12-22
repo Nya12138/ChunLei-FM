@@ -334,6 +334,9 @@ private fun CarHomePage(
             carNowMin = carNowMinute()
         }
     }
+    LaunchedEffect(rightTab, recentList, favList, state.all) {
+        vm.setNavScope(if (rightTab == "fav") favList else if (recentList.isNotEmpty()) recentList else favList)
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         // ---------- 上：左 台名+大频谱 / 右 方块选台
@@ -703,6 +706,7 @@ private fun CarFavPage(
     provNameMap: Map<String, String>,
     onMore: (Station) -> Unit,
 ) {
+    LaunchedEffect(favs) { vm.setNavScope(favs) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         Text("我的收藏", color = theme.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Text("${favs.size} 台 · 点击直接播放", color = theme.muted, fontSize = 11.sp)
@@ -735,6 +739,7 @@ private fun CarCustomPage(
     onAdd: () -> Unit,
     onMore: (Station) -> Unit,
 ) {
+    LaunchedEffect(customs) { vm.setNavScope(customs) }
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         Row(verticalAlignment = Alignment.Bottom) {
             Column(Modifier.weight(1f)) {

@@ -375,6 +375,8 @@ fun HomePage(
             else -> full
         }
     }
+    // 上一个/下一个电台：在当前首页芯片显示的这个列表内循环切换
+    LaunchedEffect(filtered) { vm.setNavScope(filtered) }
     LazyColumn(state = listState, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
         item(key = "head") {
             Column(Modifier.padding(horizontal = 16.dp)) {
@@ -496,6 +498,7 @@ fun AllPage(
     }
     // 流式加载：滑到距底 8 项时自动加载下一批（虚拟化由 LazyColumn 保证）
     val allListState = rememberLazyListState()
+    LaunchedEffect(list) { vm.setNavScope(list) }
     LaunchedEffect(allListState, hasMore, list.size) {
         snapshotFlow {
             val info = allListState.layoutInfo
@@ -583,6 +586,7 @@ fun FavPage(
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    LaunchedEffect(favs) { vm.setNavScope(favs) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp)) {
         item(key = "h_fav") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的收藏", sub = "${favs.size}") } }
         if (favs.isEmpty()) {
@@ -606,6 +610,7 @@ fun CustomPage(
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    LaunchedEffect(list) { vm.setNavScope(list) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 118.dp)) {
         item(key = "sec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的自定义电台", sub = "${list.size}") } }
         if (list.isEmpty()) {

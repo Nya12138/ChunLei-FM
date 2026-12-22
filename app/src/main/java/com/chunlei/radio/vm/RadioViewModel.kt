@@ -174,6 +174,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
     private var watchdog: Job? = null
+    /** 当前页面/筛选列表的电台 id（上一个/下一个在该列表内循环；由各页面 UI 设置） */
+    @Volatile
+    private var navScopeIds: List<String> = emptyList()
+
+    fun setNavScope(stations: List<Station>) {
+        val ids = stations.map { it.id }
+        if (ids == navScopeIds) return
+        navScopeIds = ids
+    }
     private var epgJob: Job? = null
     private var epgStationId: String = ""
     private var epgSeq: Int = 0
@@ -934,11 +943,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller
         if (c == null) {
             pendingStation = st
-            if (unheard) autoFetchFastest(st)
+            if (unheard && st.candidates.isNotEmpty()) autoFetchFastest(st)
             return
         }
         reallyPlay(st)
-        if (unheard) autoFetchFastest(st)
+        if (unheard && st.candidates.isNotEmpty()) autoFetchFastest(st)
     }
 
     private fun reallyPlay(st: Station) {
@@ -1007,41 +1016,32 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun fetchStreamThenPlay(st: Station) {
         if (_ui.value.playback == Playback.PAUSED) return // 用户已暂停：不要因联网取流回来自动起播
         val run = ++playRun
-        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取流地址…") }
+        candToken++
+        val token = candToken
+        autoFetched.add(st.id)
+        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取全部源并测速…") }
         viewModelScope.launch {
-            val urls: List<String> = runCatching {
-                when {
-                    st.id.startsWith("g-rd-") -> {
-                        val cid = st.id.removePrefix("g-rd-")
-                        val row = GlobalCatalog.byId(cid)
-                        if (row != null) {
-                            StreamStore.resolve(application, GlobalCatalog.toStation(row))
-                        } else {
-                            emptyList()
-                        }
-                    }
-                    st.id.startsWith("g-") -> emptyList()
-                    else -> {
-                        val key = "cn:" + st.id
-                        val e = StreamStore.resolveLegacy(application, key, st)
-                        if (e == null) emptyList() else listOf(e.url) + e.alts
-                    }
-                }
-            }.getOrNull().orEmpty()
-
-            if (run != playRun) return@launch
-            val list = (urls + st.candidates).map { it.trim() }
-                .filter { it.startsWith("http://") || it.startsWith("https://") }
-                .distinct()
-                .take(4)
-            if (list.isEmpty()) {
-                // 取不到流地址也不停止播放：退避后自动重试
+            // 与首次自动测速同一套：多渠道获取 → 并发测速（带实测 kbps）→ 带宽余量优先选主源并保存
+            val urls = runCatching { fetchMultiSources(st) }.getOrNull().orEmpty()
+            if (run != playRun || currentStation?.id != st.id || token != candToken) return@launch
+            if (_ui.value.playback == Playback.PAUSED) return@launch
+            if (urls.isEmpty()) {
                 scheduleFetchRetry(st, run)
                 return@launch
             }
-            if (_ui.value.playback == Playback.PAUSED) return@launch // 取流期间用户已暂停
+            val ranked = rankBySpeed(urls)
+            if (run != playRun || currentStation?.id != st.id || token != candToken) return@launch
+            if (_ui.value.playback == Playback.PAUSED) return@launch
+            val best = pickBest(ranked) ?: ranked.first()
+            val ordered = ranked.map { it.url }
+            val primary = best.url
+            val alts = ordered.filter { it != primary }.take(16)
+            val cur = station(st.id) ?: st
+            val nowTs = System.currentTimeMillis()
+            writeStationSources(cur, primary, alts, manual = false, syncAt = nowTs, syncFrom = "自动测速")
+            patchStationInState(cur.copy(url = primary, alts = alts, edited = false, syncAt = nowTs))
             fetchRetryCount = 0
-            cands = list
+            cands = ordered
             candIdx = 0
             playCandidate(0)
         }
@@ -1665,14 +1665,36 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
+    /**
+     * 上一个 / 下一个电台：优先在当前页面（首页芯片、全部筛选、收藏、自定义、车机对应页）的电台列表内循环；
+     * 若当前播放的是不在该列表里的全球电台→按全球队列切；
+     * 否则进入该页面列表的第一个（下一个）/最后一个（上一个）；
+     * 列表为空时回退旧逻辑（本地队列）。
+     */
     fun stepStation(dir: Int) {
         val cur = currentStation
+        val scope = navScopeIds
+        val curInScope = cur != null && scope.contains(cur.id)
+        if (curInScope) {
+            if (scope.size <= 1) return
+            val idx = scope.indexOf(cur!!.id)
+            val next = scope[((idx + dir) % scope.size + scope.size) % scope.size]
+            if (next != cur.id) station(next)?.let { play(it) }
+            return
+        }
         if (cur != null && cur.id.startsWith("g-") && globalQueue.isNotEmpty()) {
             if (globalQueue.size <= 1) return
             val idx = globalQueue.indexOfFirst { "g-${it.source}-${it.id}" == cur.id }
             if (idx >= 0) {
                 val next = globalQueue[((idx + dir) % globalQueue.size + globalQueue.size) % globalQueue.size]
                 if ("g-${next.source}-${next.id}" != cur.id) playGlobal(next, globalQueue)
+                return
+            }
+        }
+        if (scope.isNotEmpty()) {
+            val target = station(if (dir > 0) scope.first() else scope.last())
+            if (target != null) {
+                play(target)
                 return
             }
         }
@@ -2393,23 +2415,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 var rest: List<String> = emptyList()
 
                 // ---- 1) 先联网拉最新地址 ----
-                val fetched = fetchFreshUrls(st)
+                val fetched = fetchMultiSources(st)
                 if (fetched.isNotEmpty()) {
-                    for (u in fetched) {
-                        val r = runCatching { LinkProbe.check(u, 7000) }.getOrNull()
-                        if (r != null && r.ok) {
-                            okUrl = u
-                            rest = fetched.filter { it != u }
-                            online++
-                            break
-                        }
-                    }
-                    // 联网拿到了但暂时都探测不通：仍优先采用联网结果（比本地旧地址更新）
-                    if (okUrl == null) {
-                        okUrl = fetched.first()
-                        rest = fetched.drop(1)
-                        online++
-                    }
+                    val ranked = rankBySpeed(fetched)
+                    val best = pickBest(ranked) ?: ranked.first()
+                    okUrl = best.url
+                    rest = fetched.filter { it != okUrl }
+                    online++
                 }
 
                 // ---- 2) 回退：本地候选 ----
@@ -2835,23 +2847,37 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(sync = it.sync.copy(running = true, done = 0, total = targets.size, updated = 0, current = "")) }
         syncCancel = false
         viewModelScope.launch {
-            val r = StreamSync.syncAll(
-                store, targets,
-                onProgress = { done, total, current, updated ->
-                    _ui.update { it.copy(sync = it.sync.copy(done = done, total = total, current = current, updated = updated)) }
-                },
-                cancelled = { syncCancel },
-            )
+            var done = 0
+            var updated = 0
+            for (st in targets) {
+                if (syncCancel) break
+                _ui.update { it.copy(sync = it.sync.copy(done = done, total = targets.size, updated = updated, current = st.name)) }
+                val cur = station(st.id) ?: st
+                val urls = runCatching { fetchMultiSources(cur) }.getOrNull().orEmpty()
+                if (urls.isNotEmpty()) {
+                    val ranked = rankBySpeed(urls)
+                    val best = pickBest(ranked) ?: ranked.first()
+                    val ordered = ranked.map { it.url }
+                    val primary = best.url
+                    val alts = ordered.filter { it != primary }.take(16)
+                    if (cur.url != primary || cur.alts != alts) {
+                        writeStationSources(cur, primary, alts, manual = false, syncAt = System.currentTimeMillis(), syncFrom = "多源测速")
+                        updated++
+                    }
+                }
+                done++
+                _ui.update { it.copy(sync = it.sync.copy(done = done, total = targets.size, updated = updated)) }
+            }
             refresh()
             _ui.update {
                 it.copy(
                     sync = it.sync.copy(
                         running = false, current = "",
-                        lastAt = System.currentTimeMillis(), lastUpdated = r.synced,
+                        lastAt = System.currentTimeMillis(), lastUpdated = updated,
                     )
                 )
             }
-            messages.tryEmit(r.message.ifBlank { "已同步 ${r.synced} 台线路" })
+            messages.tryEmit((if (syncCancel) "已停止，本次" else "已") + "同步 ${updated} 台线路（多渠道测速选主源）")
         }
     }
 
