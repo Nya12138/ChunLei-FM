@@ -15,7 +15,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.22.1（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.22.2（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
@@ -76,7 +76,7 @@
 - **在线更新**：三源目录均为联网获取 + 24h 缓存；缓存失效或接口变更时自动降级到已缓存数据 / m3u，不影响已收藏台播放。
 - **取流**：云听台（`yt-`）按 ID 走 `ytapi.radio.cn` 详情接口取 4 路 HLS/MP3；喜马拉雅台（`xm-`）走 `live-web/v1/radio` 取 aac64/aac24/ts；均为短缓存（≤10min）后实时重取，不缓存长期 token，测速选最快、失败切备用。
 - **全量显示**：1228 台全部进入「中国/全部」页，列表分页加载（每批 240 条，滚动到底自动加载更多），最终可浏览全部台。
-- **台标**：云听台用目录自带台标直链（预热缓存，零额外请求）+ 详情 `broadcastLiveImg` 兜底，覆盖全量台；喜马拉雅台用详情封面。
+- **台标**：云听台用目录自带台标直链（预热缓存，零额外请求）+ 详情 `broadcastLiveImg` 兜底，覆盖全量台；喜马拉雅台用详情封面。云听/喜马拉雅台优先直取官方台标（通常一次请求），未命中才回退 fanmingming 图标库与 Radio Browser favicon（避免每个台先跑最多 40 次镜像探测导致图标慢且缺）。
 - **节目单**：云听台按 `yt-{ID}` 直查当天节目（部分台官方无节目数据，弹层会提示）；喜马拉雅台显示正在播出的当前节目一条。
 - **标签**：列表行对云听台显示蓝色「云听」、喜马拉雅台显示橙色「喜马拉雅」。
 - **数据口径**：云听官方宣称「1500 余套」含多版本/回听，实际可直播去重台数以上表为准。
@@ -157,7 +157,7 @@ WangLuoDianTai/
 │  ├─ data/YunTingApi.kt           # 云听详情接口：按 ID 取流/台标/节目单（ytapi.radio.cn）
 │  ├─ data/YunTingCatalog.kt       # 云听官方签名网关目录（ytmsout.radio.cn，1228 台，MD5 签名）
 │  ├─ data/XimalayaApi.kt          # 喜马拉雅直播源：目录/详情流/台标/当前节目（516 台）
-│  ├─ data/StationIcon.kt          # 台标解析：本地缓存 → 图标库 → 云听/喜马拉雅 → RB favicon
+│  ├─ data/StationIcon.kt          # 台标解析：本地缓存 → 官方台标（云听/喜马拉雅）→ 图标库 → RB favicon
 │  ├─ data/BluetoothSync.kt        # 蓝牙同步：RFCOMM 发送/接收备份 JSON
 │  ├─ data/StationFormat.kt        # 频率/波段/副标题格式化（UI、通知、队列共用）
 │  ├─ data/GlobalModels.kt         # 全球电台模型 / 分类映射 / 国旗与时延展示

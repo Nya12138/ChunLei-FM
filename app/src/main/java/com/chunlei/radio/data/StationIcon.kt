@@ -25,11 +25,12 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * 电台台标统一入口（列表行 + 通知/原子岛封面都用它）：
- *  1) fanmingming/live 广播图标库（radio/ 467 个，走 gh-proxy.com → ghproxy.net 镜像），按台名做多形态匹配：
+ *  1) 官方台标优先（云听 yt- 按 ID 取目录预热直链 / 详情 broadcastLiveImg；喜马拉雅 xm- 取详情封面）——只需一次请求
+ *  2) 未命中时走 fanmingming/live 广播图标库（radio/ 467 个，走 gh-proxy.com → ghproxy.net 镜像），按台名做多形态匹配：
  *     原名 / 去括号 / 去“高清|标清|HLS|HD” / 去 CNR 前缀 / 去空格 / 去“广播|之声|频率|频道”后缀 等
- *  2) 未命中时用 Radio Browser 的 favicon 兜底
+ *  3) 仍未命中时用云听按名兜底（仅非 yt-/xm- 台）与 Radio Browser 的 favicon 兜底
  * 缓存层级：内存 LruCache（位图，约 20MB）+ **磁盘缓存**（filesDir/station_icons/<md5>.jpg，320px JPEG，
- * 重启后直接读盘，不再联网）；未命中也有 7 天有效的磁盘 miss 标记避免重复请求。并发限制 6。
+ * 重启后直接读盘，不再联网）；无官方台标的台未命中也有 7 天有效的磁盘 miss 标记避免重复请求（yt-/xm- 不写，防一次网络抖动锁一周）。并发限制 6。
  */
 object StationIcon {
     private val bitmaps = object : LruCache<String, Bitmap>(20 * 1024) {
@@ -174,7 +175,40 @@ object StationIcon {
                     missing.add(name)
                     return@withPermit null
                 }
-                // 3) 联网：fanmingming 图标库
+                // 3) 官方台标优先（云听 yt- 按 ID / 喜马拉雅 xm- 按详情封面）：目录预热直链或详情图，通常一次请求即可。
+                //    不能先跑 fanmingming 图标库：它按台名最多 10 形态 × 4 镜像 = 40 次请求，镜像不可达时每次要等
+                //    2.5s 连接超时，1228 个云听台全走一遍要几分钟，还容易超时被记 7 天未命中 → 图标慢且缺
+                val isXm = stationId?.startsWith("xm-") == true
+                val ytId = stationId?.takeIf { it.startsWith("yt-") }?.removePrefix("yt-")
+                val xmId = if (isXm) stationId?.removePrefix("xm-") else null
+                if (ytId != null || xmId != null) {
+                    runCatching {
+                        val official = if (ytId != null) YunTingApi.logoForId(ytId)
+                            else XimalayaApi.logoForId(xmId!!)
+                        if (!official.isNullOrBlank()) {
+                            val bm = fetchBitmap(official)
+                            if (bm != null) {
+                                cache(name, bm)
+                                return@withPermit bm
+                            }
+                            // 预热直链（目录 image）可能已过期：清缓存并强制重取详情 broadcastLiveImg
+                            val fresh = runCatching {
+                                if (ytId != null) {
+                                    YunTingApi.invalidateLogo(ytId)
+                                    YunTingApi.logoForId(ytId, force = true)
+                                } else XimalayaApi.logoForId(xmId!!)
+                            }.getOrNull()
+                            if (!fresh.isNullOrBlank() && fresh != official) {
+                                val bm2 = fetchBitmap(fresh)
+                                if (bm2 != null) {
+                                    cache(name, bm2)
+                                    return@withPermit bm2
+                                }
+                            }
+                        }
+                    }
+                }
+                // 4) 联网：fanmingming 图标库（按台名多形态匹配；官方台标未命中时才走）
                 for (n in candidateNames(name)) {
                     coroutineContext.ensureActive()
                     for (u in fanmingUrls(n)) {
@@ -185,43 +219,12 @@ object StationIcon {
                         }
                     }
                 }
-                // 4) 云听台标兜底（broadcastLiveImg，国内台优先于 RB favicon）
-                //    yt- 台按 ID 直取（覆盖签名网关全量 1228 台）；其余按台名查 m3u 699 表
-                runCatching {
-                    val isXm = stationId?.startsWith("xm-") == true
-                    val ytId = stationId?.takeIf { it.startsWith("yt-") }?.removePrefix("yt-")
-                    // xm- 台跳过云听按名兜底，避免误用云听同名台台标（交由 4.2 喜马拉雅封面处理）
-                    val ytLogo = when {
-                        ytId != null -> YunTingApi.logoForId(ytId)
-                        isXm -> null
-                        else -> YunTingApi.logoFor(name)
-                    }
-                    if (!ytLogo.isNullOrBlank()) {
-                        val bm = fetchBitmap(ytLogo)
-                        if (bm != null) {
-                            cache(name, bm)
-                            return@withPermit bm
-                        }
-                        // 预热直链（目录 image）失效：清掉坏缓存，再取一次详情 broadcastLiveImg 兜底
-                        if (ytId != null) {
-                            YunTingApi.invalidateLogo(ytId)
-                            val fresh = YunTingApi.logoForId(ytId, force = true)
-                            if (!fresh.isNullOrBlank()) {
-                                val bm2 = fetchBitmap(fresh)
-                                if (bm2 != null) {
-                                    cache(name, bm2)
-                                    return@withPermit bm2
-                                }
-                            }
-                        }
-                    }
-                }
-                // 4.2) 喜马拉雅台标兜底（详情封面 coverSmall/coverLarge）
-                if (stationId != null && stationId.startsWith("xm-")) {
+                // 5) 云听按名兜底（仅非 yt-/xm- 台：yt- 已按 ID 直取、xm- 已走详情封面，按台名匹配会误用同名台台标）
+                if (ytId == null && xmId == null) {
                     runCatching {
-                        val xmLogo = XimalayaApi.logoForId(stationId.removePrefix("xm-"))
-                        if (!xmLogo.isNullOrBlank()) {
-                            val bm = fetchBitmap(xmLogo)
+                        val ytLogo = YunTingApi.logoFor(name)
+                        if (!ytLogo.isNullOrBlank()) {
+                            val bm = fetchBitmap(ytLogo)
                             if (bm != null) {
                                 cache(name, bm)
                                 return@withPermit bm
@@ -229,7 +232,7 @@ object StationIcon {
                         }
                     }
                 }
-                // 4.5) 联网：Radio Browser favicon 兜底（最后的自动兜底）
+                // 5.5) 联网：Radio Browser favicon 兜底（最后的自动兜底）
                 val cc = when {
                     prov == "cn" -> "CN"
                     prov.length == 2 -> prov.uppercase()
@@ -251,10 +254,13 @@ object StationIcon {
                         return@withPermit bm
                     }
                 }
-                // 5) 记未命中（内存 + 磁盘 7 天）
+                // 6) 记未命中：内存避免本次会话重复请求；磁盘 7 天标记只给没有官方台标直链的台
+                //    （yt-/xm- 图标可能只是当下网络抖动没拉到，不能一锁 7 天导致图标长期缺）
                 if (missing.size > 3000) missing.clear()
                 missing.add(name)
-                runCatching { miss?.let { File(it.path).also { m -> if (m.exists()) m.setLastModified(System.currentTimeMillis()) else m.createNewFile() } } }
+                if (ytId == null && xmId == null) {
+                    runCatching { miss?.let { File(it.path).also { m -> if (m.exists()) m.setLastModified(System.currentTimeMillis()) else m.createNewFile() } } }
+                }
                 null
             }
         }
