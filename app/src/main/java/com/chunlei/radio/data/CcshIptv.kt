@@ -2,6 +2,8 @@ package com.chunlei.radio.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -37,6 +39,8 @@ object CcshIptv {
 
     @Volatile
     private var dir: File? = null
+
+    private val loadMutex = Mutex()
 
     fun init(ctx: Context) {
         if (dir == null) {
@@ -88,6 +92,7 @@ object CcshIptv {
     }
 
     suspend fun load(): Map<String, List<String>> = withContext(Dispatchers.IO) {
+      loadMutex.withLock {
         val now = System.currentTimeMillis()
         val c = cache
         if (c.isNotEmpty() && now - at < TTL) return@withContext c
@@ -116,13 +121,14 @@ object CcshIptv {
             at = now
             runCatching {
                 if (f != null) {
-                    val tmp = File(f.path + ".tmp")
+                    val tmp = File(f.path + "." + System.nanoTime() + ".tmp")
                     tmp.writeText(text)
                     if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
                 }
             }
         }
         cache
+      }
     }
 
     /** 取 #EXTINF 属性之后（引号外的第一个逗号）后的台名 */

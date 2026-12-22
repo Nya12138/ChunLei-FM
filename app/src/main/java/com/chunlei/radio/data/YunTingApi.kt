@@ -254,8 +254,11 @@ object YunTingApi {
         val now = now()
         val c = infoCache[id]
         if (c != null && now - c.first < INFO_TTL && c.second.length() > 0) return c.second
-        val o = fetchInfo(id) ?: return c?.second
-        if (o.length() > 0) infoCache[id] = now to o
+        val o = fetchInfo(id) ?: return null // 过期后刷新失败就返回 null，避免旧 token 再进 urlCache 被当新地址
+        if (o.length() > 0) {
+            if (infoCache.size > 400) infoCache.clear()
+            infoCache[id] = now to o
+        }
         return o
     }
 

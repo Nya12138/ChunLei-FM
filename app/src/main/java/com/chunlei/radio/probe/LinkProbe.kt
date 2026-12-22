@@ -48,13 +48,23 @@ object LinkProbe {
             if (n <= 0) break
             total += n
             val s = String(buf, 0, total, Charsets.ISO_8859_1)
-            if (s.contains("#EXTM3U") && (s.contains("#EXTINF") || s.contains("#EXT-X-STREAM-INF") || total >= 2048)) break
+            if (s.contains("#EXTM3U")) {
+                // 媒体列表：已有 #EXTINF 即可停；主列表：必须已经读到 STREAM-INF 后的一行 URI 才停，避免切在中间
+                if (s.contains("#EXTINF") || total >= max / 2) break
+                val ls = s.lines().map { it.trim() }
+                val idx = ls.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
+                if (idx >= 0 && ls.drop(idx + 1).any { it.isNotEmpty() && !it.startsWith("#") }) break
+            }
         }
         return String(buf, 0, total, Charsets.ISO_8859_1)
     }
 
     private fun resolve(base: String, rel: String): String {
         if (rel.startsWith("http://") || rel.startsWith("https://")) return rel
+        if (rel.startsWith("//")) {
+            // 协议相对：//cdn.example/x.m3u8 → 继承 base 的协议
+            return runCatching { java.net.URL(base).protocol + ":" + rel }.getOrDefault("https:" + rel)
+        }
         if (rel.startsWith("/")) {
             // 根相对路径：/live/x.m3u8 → 协议+主机 + 路径
             return runCatching {
@@ -155,8 +165,12 @@ object LinkProbe {
                 val html = head.trimStart().startsWith("<")
                 val b0 = if (head.isNotEmpty()) head[0].code else -1
                 // 音频/容器特征魔数（ISO-8859-1 读取保留原始字节）
-                val audioMagic = head.startsWith("ID3") || b0 == 0xFF || b0 == 0x47 || head.startsWith("fLaC") ||
-                    head.startsWith("OggS") || (head.length > 8 && head.regionMatches(4, "ftyp", 0, 4))
+                val b1 = if (head.length > 1) head[1].code else -1
+                val audioMagic = head.startsWith("ID3") ||
+                    (b0 == 0xFF && b1 != -1 && (b1 and 0xE0) == 0xE0) || // MP3/AAC 同步字
+                    (b0 == 0x47 && (head.length <= 188 || head[188].code == 0x47)) || // MPEG-TS 0x47 同步且隔包校验
+                    head.startsWith("fLaC") || head.startsWith("OggS") ||
+                    (head.length > 8 && head.regionMatches(4, "ftyp", 0, 4))
                 val typeOk = ct.contains("mpegurl") || ct.contains("audio") || ct.contains("mpeg") ||
                     ct.contains("aac") || ct.contains("ogg") || ct.contains("mp2t") || ct.contains("opus") || ct.contains("flac")
                 // 非 HLS：要么符合音频魔数，要么 Content-Type 明确为音频类且有数据；纯文本/JSON 错误页不再当可用

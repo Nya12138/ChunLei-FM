@@ -58,7 +58,7 @@ class PlaybackService : MediaSessionService() {
         // 直播电台：小缓冲快起播，同时留出抗抖动余量
         // 直播音频缓冲策略（参考 ExoPlayer 官方 + 常见电台 App 做法）：
         //  起播/重缓冲阈值低（2s / 4s）→ 快速出声、尽快恢复
-        //  常态预存加大（25s，最大 180s）→ 尽量把 HLS 窗口内可拉的分片提前缓存，抵抖动
+        //  常态预存 15s、最大 120s（兼顾与 HLS 直播短窗口匹配，尽量提前拉完分片）
         //  prioritizeTimeOverSizeThresholds：以时长为先，不会因字节上限提前停止预存
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(

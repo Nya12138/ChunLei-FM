@@ -111,17 +111,26 @@ object StationIcon {
     suspend fun load(name: String, prov: String = "cn", stationId: String? = null): Bitmap? {
         bitmaps.get(name)?.let { return it }
         if (stationId != null) bitmaps.get(userKey(stationId))?.let { return it }
-        if (name in missing) return null
         val key = (stationId ?: "") + "|" + name
         val def = CompletableDeferred<Bitmap?>()
         val prev = inflight.putIfAbsent(key, def)
         if (prev != null) return prev.await()
-        val res = try {
-            loadInternal(name, prov, stationId)
-        } finally {
+        var res: Bitmap? = null
+        try {
+            res = loadInternal(name, prov, stationId)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 领头请求被取消（withTimeoutOrNull / produceState 离开屏幕）：先完成 deferred 释放所有等待者，再上抛
+            def.complete(null)
             inflight.remove(key, def)
+            throw e
+        } catch (e: Throwable) {
+            def.complete(null)
+            inflight.remove(key, def)
+            return null
         }
+        // 先完成再移除：避免中间窗口被新请求当成"无人加载"再发一轮
         def.complete(res)
+        inflight.remove(key, def)
         return res
     }
 
