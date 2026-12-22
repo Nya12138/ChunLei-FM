@@ -44,6 +44,7 @@ class PlaybackService : MediaSessionService() {
     private var themedPlayer: CarControlPlayer? = null
     private var nudgePlayer: NudgePlayer? = null
     private var eqSessionId: Int = 0
+    private var eqRetryCount: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -102,7 +103,8 @@ class PlaybackService : MediaSessionService() {
         // 均衡器初始化若失败（无音频轨/系统异常）：每次 READY 时重试一次，避免 UI 显示已开启但无效果
         p.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && eqSessionId > 0 && !AudioEqController.isAttached()) {
+                if (playbackState == Player.STATE_READY && eqSessionId > 0 && !AudioEqController.isAttached() && eqRetryCount < 3) {
+                    eqRetryCount++
                     AudioEqController.attach(this@PlaybackService, eqSessionId)
                 }
             }

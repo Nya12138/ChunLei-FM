@@ -735,6 +735,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         if (currentStation == null) return
         if (cands.isEmpty()) return
+        if (_ui.value.playback == Playback.PAUSED) return // 用户暂停：不进入“重试中”
         watchdog?.cancel()
         val run = playRun
         retryCount++
@@ -797,6 +798,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
         candToken++
+        playRun++          // 作废上一台残留的 watchdog/arm 计时
+        watchdog?.cancel()
+        bufferWatch?.cancel()
         lastFailedUrl = null
         lastFailedStation = null
         // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
@@ -824,6 +828,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun reallyPlay(st: Station) {
         // 云听目录台（id = yt-{ID}）：直接按云听 ID 实时取多路流（带时效 token）→ 测速 → 最快起播
         if (st.id.startsWith("yt-")) {
+            playRun++
+            watchdog?.cancel()
             _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取云听流…") }
             viewModelScope.launch {
                 val token = ++candToken
@@ -883,6 +889,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  - 内置库缺地址的台：按台名去 RoamDial 查一次
      */
     private fun fetchStreamThenPlay(st: Station) {
+        if (_ui.value.playback == Playback.PAUSED) return // 用户已暂停：不要因联网取流回来自动起播
         val run = ++playRun
         _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取流地址…") }
         viewModelScope.launch {
@@ -1242,8 +1249,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         // 把失败源从候选列表里排除后再追加到末尾（确保真的降级，而不只是 distinct 保留原位）
         val others = target.candidates.filter { it != curUrl && it != failed }
         val alts = (others + failed).filter { it != curUrl && it.startsWith("http") }.distinct().take(16)
-        writeStationSources(target, curUrl, alts, manual = false)
-        val patched = target.copy(url = curUrl, alts = alts, edited = false, syncAt = System.currentTimeMillis())
+        val nowTs = System.currentTimeMillis()
+        writeStationSources(target, curUrl, alts, manual = false, syncAt = nowTs)
+        val patched = target.copy(url = curUrl, alts = alts, edited = false, syncAt = nowTs)
         patchStationInState(patched)
         messages.tryEmit("已自动切到可用源并调整为默认主源")
     }
@@ -1557,7 +1565,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             Playback.PAUSED -> {
                 val cur = c?.currentMediaItem
-                if (c != null && cur != null && cur.mediaId == currentStation?.id) c.play()
+                val stt = c?.playbackState ?: Player.STATE_IDLE
+                val ready = stt == Player.STATE_READY || stt == Player.STATE_BUFFERING
+                if (c != null && cur != null && cur.mediaId == currentStation?.id && ready) c.play()
                 else currentStation?.let { play(it) }
             }
             Playback.IDLE, Playback.ERROR -> {

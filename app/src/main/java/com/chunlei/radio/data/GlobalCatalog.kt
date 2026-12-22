@@ -2,6 +2,8 @@ package com.chunlei.radio.data
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -121,7 +123,12 @@ object GlobalCatalog {
     }
 
     /** 更新电台清单（只取名称，不取流链接）。返回台数。 */
-    suspend fun refresh(ctx: Context): Int = withContext(Dispatchers.IO) {
+    private val refreshMutex = Mutex()
+
+    /** 全量目录刷新单飞：并发调用者只会有一个真正下载任务 */
+    suspend fun refresh(ctx: Context): Int = refreshMutex.withLock { refreshLocked(ctx) }
+
+    private suspend fun refreshLocked(ctx: Context): Int = withContext(Dispatchers.IO) {
         val core = JSONObject(Net.get("https://roamdial.com/api/globe?part=core&r=gl", 10000, 90000))
         val rest = JSONObject(Net.get("https://roamdial.com/api/globe?part=rest&r=gl", 10000, 90000))
         val ids = rest.optJSONArray("id") ?: JSONArray()
@@ -200,8 +207,18 @@ object GlobalCatalog {
             sb.append(r.lat).append('\t')
             sb.append(r.lon).append('\n')
         }
-        cacheFile(ctx).writeText(sb.toString())
-        metaFile(ctx).writeText("$CACHE_VERSION\n$builtAt\n${System.currentTimeMillis()}\n")
+        val cf = cacheFile(ctx)
+        val tmp = java.io.File(cf.path + "." + System.nanoTime() + ".tmp")
+        tmp.writeText(sb.toString())
+        if (!tmp.renameTo(cf)) {
+            cf.writeText(sb.toString()); tmp.delete()
+        }
+        val mf = metaFile(ctx)
+        val mtmp = java.io.File(mf.path + "." + System.nanoTime() + ".tmp")
+        mtmp.writeText("$CACHE_VERSION\n$builtAt\n${System.currentTimeMillis()}\n")
+        if (!mtmp.renameTo(mf)) {
+            mf.writeText("$CACHE_VERSION\n$builtAt\n${System.currentTimeMillis()}\n"); mtmp.delete()
+        }
     }
 
     // ------------------------------ 查询（纯本地，不联网）

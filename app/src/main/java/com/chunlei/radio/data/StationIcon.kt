@@ -152,10 +152,9 @@ object StationIcon {
             }
         }
         bitmaps.get(name)?.let { return it }
-        if (name in missing) return null
         return withContext(Dispatchers.IO) {
             limit.withPermit {
-                // 1) 磁盘缓存命中（重启后不再联网）
+                // 1) 磁盘缓存命中（重启后不再联网）——优先于内存 missing（防 LRU 淘汰后有图却被 missing 哒住）
                 val f = iconFile(name)
                 if (f != null && f.exists() && f.length() > 0) {
                     val bytes = runCatching { f.readBytes() }.getOrNull()
@@ -168,6 +167,7 @@ object StationIcon {
                         }
                     }
                 }
+                if (name in missing) return@withPermit null
                 // 2) 7 天内的未命中标记
                 val miss = missFile(name)
                 if (miss != null && miss.exists() && System.currentTimeMillis() - miss.lastModified() < MISS_TTL) {
@@ -251,6 +251,7 @@ object StationIcon {
 
     private fun cache(name: String, bm: Bitmap) {
         if (artworkBytesCache.size > 1500) artworkBytesCache.clear()
+        missing.remove(name)
         bitmaps.put(name, bm)
         runCatching {
             val jpg = jpegArtwork(bm) ?: return@runCatching

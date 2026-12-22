@@ -49,11 +49,27 @@ object LinkProbe {
             total += n
             val s = String(buf, 0, total, Charsets.ISO_8859_1)
             if (s.contains("#EXTM3U")) {
-                // 媒体列表：已有 #EXTINF 即可停；主列表：必须已经读到 STREAM-INF 后的一行 URI 才停，避免切在中间
-                if (s.contains("#EXTINF") || total >= max / 2) break
-                val ls = s.lines().map { it.trim() }
-                val idx = ls.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
-                if (idx >= 0 && ls.drop(idx + 1).any { it.isNotEmpty() && !it.startsWith("#") }) break
+                if (total >= max / 2) break
+                val ls = s.replace("\r", "").split('\n')
+                // 媒体列表：#EXTINF 后必须已经有一条完整的 URI 行（行尾有换行，即不是被截断的最后一段）
+                val idxInf = ls.indexOfFirst { it.trim().startsWith("#EXTINF") }
+                if (idxInf >= 0) {
+                    for (k in idxInf + 1 until ls.size) {
+                        val t = ls[k].trim()
+                        if (t.isEmpty() || t.startsWith("#")) continue
+                        if (k < ls.lastIndex) break
+                        break
+                    }
+                    val completeUri = (idxInf + 1 until ls.lastIndex).any { k ->
+                        val t = ls[k].trim(); t.isNotEmpty() && !t.startsWith("#") && ls[k + 1].isNotEmpty()
+                    }
+                    if (completeUri) break
+                }
+                // 主列表：STREAM-INF 后的非注释 URI 行已完整（后面还有换行）
+                val idxSt = ls.indexOfFirst { it.trim().startsWith("#EXT-X-STREAM-INF") }
+                if (idxSt >= 0 && (idxSt + 1 until ls.lastIndex).any { k ->
+                        val t = ls[k].trim(); k > idxSt && t.isNotEmpty() && !t.startsWith("#")
+                    }) break
             }
         }
         return String(buf, 0, total, Charsets.ISO_8859_1)
@@ -168,7 +184,7 @@ object LinkProbe {
                 val b1 = if (head.length > 1) head[1].code else -1
                 val audioMagic = head.startsWith("ID3") ||
                     (b0 == 0xFF && b1 != -1 && (b1 and 0xE0) == 0xE0) || // MP3/AAC 同步字
-                    (b0 == 0x47 && (head.length <= 188 || head[188].code == 0x47)) || // MPEG-TS 0x47 同步且隔包校验
+                    (b0 == 0x47 && head.length > 188 && head[188].code == 0x47) || // MPEG-TS：需两个包同步字节（避免 G 开头文本误判）
                     head.startsWith("fLaC") || head.startsWith("OggS") ||
                     (head.length > 8 && head.regionMatches(4, "ftyp", 0, 4))
                 val typeOk = ct.contains("mpegurl") || ct.contains("audio") || ct.contains("mpeg") ||
