@@ -79,7 +79,7 @@ fun IconEditorSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 if (hasCustom) "当前使用：自定义图标（显示在列表、通知与原子岛封面）"
-                else "当前使用：自动台标（fanmingming/live 图标库 → Radio Browser favicon → 原样式兜底）",
+                else "当前使用：自动台标（官方台标 → fanmingming/live 图标库 → Radio Browser favicon → 原样式兜底）",
                 color = theme.sheetMuted, fontSize = 11.5.sp, lineHeight = 17.sp,
             )
             Spacer(Modifier.height(10.dp))
