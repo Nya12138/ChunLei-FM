@@ -143,6 +143,7 @@ fun ActionSheet(
     onCopy: (String) -> Unit,
     onLines: (Station) -> Unit = {},
     onIcon: (Station) -> Unit = {},
+    onEpg: (Station) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val fav = st.id in state.favs
@@ -153,6 +154,7 @@ fun ActionSheet(
                 stationMeta(st, vm) + StationFmt.tagOf(st).let { if (it.isNotEmpty()) " · $it" else "" },
                 color = theme.sheetMuted, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp),
             )
+            ActRow(theme, GlyphKind.WAVE, "节目单", sub = "今日·昨天·明天 · 云听") { onEpg(st) }
             if (st.id in state.bufferWarn) {
                 ActRow(theme, GlyphKind.WAVE, "最近缓冲较多 · 更换主源", sub = "建议换一个更稳的源") { onLines(st) }
             }
