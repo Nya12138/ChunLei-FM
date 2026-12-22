@@ -55,14 +55,19 @@ class PlaybackService : MediaSessionService() {
             .setUserAgent("ChunleiRadio/1.0 (Android)")
 
         // 直播电台：小缓冲快起播，同时留出抗抖动余量
-        // 加大直播缓冲：抗抖动、减少“播放一会缓冲一会”（尤其弱网/移动网络下的 HLS 源）
+        // 直播音频缓冲策略（参考 ExoPlayer 官方 + 常见电台 App 做法）：
+        //  起播/重缓冲阈值低（2s / 4s）→ 快速出声、尽快恢复
+        //  常态预存加大（25s，最大 180s）→ 尽量把 HLS 窗口内可拉的分片提前缓存，抵抖动
+        //  prioritizeTimeOverSizeThresholds：以时长为先，不会因字节上限提前停止预存
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 90_000,
-                /* bufferForPlaybackMs = */ 3_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 6_000,
+                /* minBufferMs = */ 25_000,
+                /* maxBufferMs = */ 180_000,
+                /* bufferForPlaybackMs = */ 2_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
             )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(0, false)
             .build()
 
         val audioAttributes = AudioAttributes.Builder()

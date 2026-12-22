@@ -198,9 +198,41 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var globalQueue: List<GlobalStation> = emptyList()
     private var globalCurrent: GlobalStation? = null
 
+    private val netCallback = object : android.net.ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: android.net.Network) {
+            runCatching { onNetworkBack() }
+        }
+    }
+    private var netRegistered = false
+
+    /** 网络恢复/切换时：立即结笟延时重试（不再等 2~10s 退避），仍在缓冲/无状态则重新准备 */
+    private fun onNetworkBack() {
+        val c = controller ?: return
+        if (currentStation == null || _ui.value.playback == Playback.PAUSED) return
+        if (retryJob?.isActive == true) {
+            retryJob?.cancel()
+            if (c.playWhenReady != false && cands.isNotEmpty()) {
+                candIdx = (candIdx + 1) % cands.size
+                android.util.Log.e("PlaySrc", "network back -> immediate retry cand=" + candIdx)
+                playCandidate(candIdx)
+            }
+            return
+        }
+        val stt = c.playbackState
+        if ((stt == Player.STATE_IDLE || stt == Player.STATE_BUFFERING) && c.playWhenReady) {
+            android.util.Log.e("PlaySrc", "network back -> prepare")
+            runCatching { c.prepare() }
+        }
+    }
+
     init {
         StationIcon.init(application)
         CcshIptv.init(application)
+        runCatching {
+            val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+            cm.registerDefaultNetworkCallback(netCallback)
+            netRegistered = true
+        }
         connectController()
         RadioBridge.onStep = { dir -> stepStation(dir) }
         RadioBridge.onFav = { currentStation?.let { toggleFav(it.id) } }
@@ -751,15 +783,6 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
         PlaybackService.refreshFavButton()
-        // 台标 → 通知/原子岛封面：异步取图标，拿到后刷新正在播放项元数据（封面从主题波形换成台标）
-        if (StationIcon.cachedArtworkBytes(st.name, st.id) == null) {
-            viewModelScope.launch {
-                val bmp = runCatching { StationIcon.load(st.name, st.prov, st.id) }.getOrNull()
-                if (bmp != null && currentStation?.id == st.id) {
-                    runCatching { refreshMediaMetadata() }
-                }
-            }
-        }
         val c = controller
         if (c == null) {
             pendingStation = st
@@ -885,13 +908,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
         candIdx = i
         _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i") }
-        val meta = buildMeta(st)
         val url = cands[i]
         viewModelScope.launch {
             // 标准后缀立即返回；无扩展名直播流（如 /01、/320k）探测一次真实格式再起播
             val mime = StreamProbe.resolveMime(url)
+            // 台标封面：首次无缓存时最多等 800ms（等不到就用主题波形封面，不再事后 replaceMediaItem 重建流导致短暂卡顿）
+            if (StationIcon.cachedArtworkBytes(st.name, st.id) == null) {
+                kotlinx.coroutines.withTimeoutOrNull(800L) {
+                    runCatching { StationIcon.load(st.name, st.prov, st.id) }
+                }
+            }
             if (currentStation?.id != st.id || candIdx != i) return@launch
             val cc = controller ?: return@launch
+            val meta = buildMeta(st)
             android.util.Log.e("PlaySrc", "play cand=" + i + "/" + cands.size + " mime=" + mime + " url=" + url.take(110))
             val item = MediaItem.Builder()
                 .setUri(url)
@@ -1258,13 +1287,22 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val id = currentStation?.id ?: return
         bufferWatch?.cancel()
         bufferWatch = viewModelScope.launch {
-            delay(5_000)
+            delay(6_000)
             val c = controller ?: return@launch
             if (currentStation?.id == id && c.playbackState == Player.STATE_BUFFERING) {
                 val n = (bufferStrikes[id] ?: 0) + 1
                 bufferStrikes[id] = n
                 if (n >= 2) {
                     _ui.update { st -> if (st.current?.id == id && id !in st.bufferWarn) st.copy(bufferWarn = st.bufferWarn + id) else st }
+                }
+                // 持续卡顿 > 6s：多源→自动切下一候选；单源→重新准备当前源重连
+                android.util.Log.e("PlaySrc", "buffering >6s url=" + (cands.getOrNull(candIdx) ?: "").take(90) + " cands=" + cands.size)
+                if (cands.size > 1) {
+                    tryNextCandidate("缓冲过久")
+                } else if (c.playWhenReady) {
+                    runCatching { c.prepare() }
+                    armWatchdog(playRun)
+                    watchBuffering()
                 }
             }
         }
@@ -2696,6 +2734,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        if (netRegistered) {
+            runCatching {
+                val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+                cm.unregisterNetworkCallback(netCallback)
+            }
+        }
         watchdog?.cancel()
         retryJob?.cancel()
         fetchRetryJob?.cancel()
