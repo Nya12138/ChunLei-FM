@@ -285,10 +285,16 @@ private fun CarMiniBar(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).clickable { onOpen() }) {
                 Text(cur?.name ?: "未选择电台", color = theme.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    if (state.nowProgram.isNotBlank()) {
+                val miniSub = when {
+                    state.nowProgram.isNotBlank() && playing ->
                         "正在播放 · ${state.nowProgram}" + (if (state.nowProgramTime.isNotBlank()) " ${state.nowProgramTime}" else "")
-                    } else if (playing) "正在播放" else "点击展开播放页",
+                    state.nowProgram.isNotBlank() && state.playback == Playback.PAUSED ->
+                        "已暂停 · ${state.nowProgram}" + (if (state.nowProgramTime.isNotBlank()) " ${state.nowProgramTime}" else "")
+                    playing -> "正在播放"
+                    else -> "点击展开播放页"
+                }
+                Text(
+                    miniSub,
                     color = if (playing) theme.accent else theme.muted, fontSize = 10.sp, maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

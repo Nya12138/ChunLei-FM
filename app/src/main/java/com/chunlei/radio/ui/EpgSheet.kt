@@ -74,6 +74,7 @@ fun EpgSheet(
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
     var retryKey by remember { mutableIntStateOf(0) }
+    var forceOnce by remember { mutableStateOf(false) }
     var reqSeq by remember { mutableIntStateOf(0) }
     var programs by remember { mutableStateOf<List<YunTingApi.EpgProgram>>(emptyList()) }
     val listState = rememberLazyListState()
@@ -82,8 +83,10 @@ fun EpgSheet(
         val my = ++reqSeq
         loading = true
         failed = false
+        val force = forceOnce
+        forceOnce = false
         val days = try {
-            YunTingApi.epgFor(st.name, st.id, dateStr)
+            YunTingApi.epgFor(st.name, st.id, dateStr, force = force)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e // 切日被取消：不能把旧请求的空结果写回状态
         } catch (_: Throwable) {
@@ -178,7 +181,7 @@ fun EpgSheet(
                             color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
                         )
                         Spacer(Modifier.height(8.dp))
-                        ThemedButton(theme, "重新加载", Modifier.width(110.dp), BtnTone.SECONDARY, height = 34.dp, textSize = 11.sp, onClick = { retryKey++ })
+                        ThemedButton(theme, "重新加载", Modifier.width(110.dp), BtnTone.SECONDARY, height = 34.dp, textSize = 11.sp, onClick = { forceOnce = true; retryKey++ })
                     }
                 }
                 else -> {

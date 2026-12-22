@@ -177,6 +177,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var epgJob: Job? = null
     private var epgStationId: String = ""
     private var epgSeq: Int = 0
+    private var pendingMediaStation: Station? = null
+    @Volatile
+    private var appInBackground: Boolean = false
 
     /**
      * 当前节目（云听节目单）轮询：写入 nowProgram/nowProgramTime/进度起止，并同步会话层（通知/原子岛第二行）。
@@ -223,9 +226,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     PlaybackService.updateProgramText(if (cur != null) "节目：${cur.name} · ${cur.startText}–${cur.endText}" else null)
                 }
-                val waitMs = cur?.endMin?.let { end ->
+                var waitMs = cur?.endMin?.let { end ->
                     (((end - mins).coerceAtLeast(1)) * 60_000L).coerceIn(15_000L, 300_000L)
-                } ?: 60_000L
+                } ?: (if (cur == null && !st.id.startsWith("yt-")) 300_000L else 90_000L)
+                // 后台 / 用户暂停时降频（最少 5 分钟一次），省电省流量
+                if (appInBackground || _ui.value.playback == Playback.PAUSED || _ui.value.playback == Playback.IDLE) {
+                    waitMs = waitMs.coerceAtLeast(300_000L)
+                }
                 delay(waitMs)
             }
         }
@@ -366,7 +373,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (c.currentMediaItem != null) {
             autoPlayPending = false
             // 服务已在播放（如从原子岛/通知栏回到应用、ViewModel 重建）：补拉当前节目与时间段
-            currentStation?.let { runCatching { refreshNowProgram(it) } }
+            (currentStation ?: pendingMediaStation)?.let { runCatching { refreshNowProgram(it) } }
             return
         }
         autoPlayPending = false
@@ -401,17 +408,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val name = e.name.trim()
             if (name.isEmpty() || !seen.add(name + "|" + e.id)) continue
             val area = CnGeo.areaOf(name)
-            val prov = when {
+            // group-title 是中文省名/央广：最高优先（避免 areaOf 把「河北」误命中天津河北区等区县名）
+            val gProv = when {
                 e.group == "央广" || e.group == "总台" -> "cn"
+                else -> CnGeo.provIdOfZhGroup(e.group)
+            }
+            val prov = when {
+                gProv.isNotBlank() -> gProv
                 CnGeo.isNational(name) -> "cn"
                 area != null && area.second.isNotBlank() -> area.second
-                else -> {
-                    // 云听 group-title 是中文省名（安徽/福建…）：用中文映射；再退回台名里的省名
-                    val g = CnGeo.provIdOfZhGroup(e.group)
-                    if (g.isNotBlank()) g else CnGeo.provFromName(name).ifBlank { "other" }
-                }
+                else -> CnGeo.provFromName(name).ifBlank { "other" }
             }
-            val city = area?.first?.takeIf { it.isNotBlank() } ?: ""
+            val city = area?.first?.takeIf { it.isNotBlank() && area.second == prov } ?: ""
             out.add(
                 Station(
                     id = "yt-" + e.id,
@@ -526,6 +534,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // 「福建新闻综合广播」与云听「福建新闻广播」视为同一台
+        s = s.replace("新闻综合广播", "新闻广播")
         return s
     }
 
@@ -559,7 +569,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 continue
             }
             val base = variantBase(g[0].name)
-            val main = g.firstOrNull { it.name.trim() == base } ?: g.minByOrNull { it.name.length } ?: g[0]
+            val main = g.firstOrNull { it.id.startsWith("yt-") && it.name.trim() == base }
+                ?: g.firstOrNull { it.id.startsWith("yt-") }
+                ?: g.firstOrNull { it.name.trim() == base }
+                ?: g.minByOrNull { it.name.length } ?: g[0]
             val urls = LinkedHashSet<String>()
             for (s in g) {
                 if (s.url.startsWith("http")) urls.add(s.url)
@@ -687,6 +700,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                     currentStation?.let { runCatching { refreshNowProgram(it) } }
+                    // ViewModel 重建时目录可能还未加载完：先用播放项 id + 标题构造临时台立即拉节目
+                    if (activeId.isNotBlank() && station(activeId) == null && pendingMediaStation?.id != activeId) {
+                        val title = c.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty().trim()
+                        if (title.isNotEmpty()) {
+                            val stub = Station(id = activeId, name = title, prov = "cn", city = "", cat = "", url = "")
+                            pendingMediaStation = stub
+                            runCatching { refreshNowProgram(stub) }
+                        }
+                    }
                     when {
                         c.playbackState == Player.STATE_BUFFERING -> _ui.update { it.copy(playback = Playback.LOADING) }
                         c.isPlaying -> _ui.update { it.copy(playback = Playback.PLAYING) }
@@ -871,6 +893,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
         candToken++
+        pendingMediaStation = null
         playRun++          // 作废上一台残留的 watchdog/arm 计时
         watchdog?.cancel()
         bufferWatch?.cancel()
@@ -1585,12 +1608,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 退后台：触发原子岛胶囊 —— 会话层伪暂停（底层音频不中断，不静音）。
      */
     fun onAppBackground() {
+        appInBackground = true
         val c = controller ?: return
         if (c.isPlaying) PlaybackService.nudgeIsland()
     }
 
     /** 回到前台：立即撤销伪暂停（恢复为 PLAYING），不影响音频 */
     fun onAppForeground() {
+        appInBackground = false
         PlaybackService.cancelIslandNudge()
         // 保底：从原子岛/通知栏回前台后，若节目丢失（如 ViewModel 重建、转换期间）重拉一次
         currentStation?.let { st ->
@@ -2851,9 +2876,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        // 服务可能还在后台播：不清会话层节目文本（仅停播/换台时清）
         epgJob?.cancel()
         epgSeq++
-        PlaybackService.updateProgramText(null)
         if (netRegistered) {
             runCatching {
                 val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

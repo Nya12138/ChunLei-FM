@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -356,6 +357,7 @@ private fun HeroVolumeAndProgram(
     modifier: Modifier = Modifier,
 ) {
     var volOpen by remember { mutableStateOf(false) }
+    val popupOffsetY = with(LocalDensity.current) { 42.dp.roundToPx() }
     var nowMin by remember { mutableIntStateOf(heroNowMinute()) }
     LaunchedEffect(Unit) {
         while (true) {
@@ -413,8 +415,8 @@ private fun HeroVolumeAndProgram(
                 ) { SpeakerGlyph(theme.ink, 17.dp) }
                 if (volOpen) {
                     Popup(
-                        alignment = Alignment.BottomEnd,
-                        offset = IntOffset(0, 8),
+                        alignment = Alignment.TopEnd,
+                        offset = IntOffset(0, popupOffsetY),
                         onDismissRequest = { volOpen = false },
                         properties = PopupProperties(focusable = true),
                     ) {

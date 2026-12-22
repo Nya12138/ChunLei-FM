@@ -1,6 +1,7 @@
 package com.chunlei.radio.data
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -258,14 +259,16 @@ object YunTingApi {
     // ============================================================ 节目单（EPG）
 
     private val epgCache = ConcurrentHashMap<String, Pair<Long, List<EpgDay>>>()
-    private val epgMutex = Mutex()
+    private val epgInflight = ConcurrentHashMap<String, CompletableDeferred<List<EpgDay>>>()
     private const val EPG_TTL = 5L * 60 * 1000
     private const val EPG_EMPTY_TTL = 2L * 60 * 1000
 
+    /** HH:mm → 分钟；非法返回 -1；24:00 → 1440 */
     private fun parseTime(t: String): Int {
         val parts = t.trim().split(':')
-        val h = parts.getOrNull(0)?.toIntOrNull() ?: return 0
-        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        if (parts.size < 2) return -1
+        val h = parts[0].toIntOrNull() ?: return -1
+        val m = parts[1].toIntOrNull() ?: return -1
         if (h >= 24) return 1440
         return (h * 60 + m).coerceIn(0, 1439)
     }
@@ -274,9 +277,10 @@ object YunTingApi {
 
     /**
      * 取节目单（单日）：优先按 stationId="yt-{云听ID}" 直查，否则按台名匹配云听表。
-     * 网络失败回退旧缓存；空结果短缓存（2 分钟）；并发请求用 Mutex 串行。
+     * force=true 跳过缓存（重试按钮）；并发按 key 去重（同台同日只发一次，不再全局互斥）；
+     * 网络失败回退旧缓存；空结果短缓存（2 分钟）。
      */
-    suspend fun epgFor(name: String, stationId: String?, date: String): List<EpgDay> = withContext(Dispatchers.IO) {
+    suspend fun epgFor(name: String, stationId: String?, date: String, force: Boolean = false): List<EpgDay> = withContext(Dispatchers.IO) {
         val want = normalizeDate(date)
         val ids: List<String> = if (stationId != null && stationId.startsWith("yt-")) {
             listOf(stationId.removePrefix("yt-"))
@@ -285,41 +289,64 @@ object YunTingApi {
         }
         if (ids.isEmpty()) return@withContext emptyList()
         val key = ids[0] + "|" + want
-        epgMutex.withLock {
-            val now = now()
+        if (!force) {
             val cached = epgCache[key]
             if (cached != null) {
                 val ttl = if (cached.second.isEmpty()) EPG_EMPTY_TTL else EPG_TTL
-                if (now - cached.first < ttl) return@withLock cached.second
+                if (now() - cached.first < ttl) return@withContext cached.second
             }
-            val root = postApi(ids[0], want, want)
-            if (root == null) return@withLock cached?.second ?: emptyList()
-            val con = root.optJSONArray("con")
-            val days = ArrayList<EpgDay>()
-            if (con != null) for (i in 0 until con.length()) {
-                val d = con.optJSONObject(i) ?: continue
-                val dt = normalizeDate(d.optString("datetime", "").ifBlank { want })
-                val pl = d.optJSONArray("progamlist") ?: continue
-                val progs = ArrayList<EpgProgram>()
-                for (j in 0 until pl.length()) {
-                    val p = pl.optJSONObject(j) ?: continue
-                    val nm = p.optString("name", "").trim()
-                    if (nm.isEmpty()) continue
-                    val stText = p.optString("startTime", "").trim()
-                    val etText = p.optString("endTime", "").trim()
-                    val stMin = parseTime(stText)
-                    if (stMin >= 1440) continue
-                    var etMin = parseTime(etText)
-                    if (etMin <= stMin) etMin += 1440
-                    progs.add(EpgProgram(nm, stMin, etMin, stText, etText))
-                }
-                progs.sortBy { it.startMin }
-                days.add(EpgDay(dt, progs))
-            }
-            if (epgCache.size > 200) epgCache.clear()
-            epgCache[key] = now to days
-            days
         }
+        val def = CompletableDeferred<List<EpgDay>>()
+        val prev = epgInflight.putIfAbsent(key, def)
+        if (prev != null) return@withContext prev.await()
+        try {
+            val res = fetchEpg(key, ids[0], want)
+            def.complete(res)
+            return@withContext res
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            def.complete(epgCache[key]?.second ?: emptyList())
+            throw e
+        } catch (_: Throwable) {
+            val fb = epgCache[key]?.second ?: emptyList()
+            def.complete(fb)
+            return@withContext fb
+        } finally {
+            epgInflight.remove(key, def)
+        }
+    }
+
+    private fun fetchEpg(key: String, id: String, want: String): List<EpgDay> {
+        val cached = epgCache[key]
+        val root = postApi(id, want, want)
+        if (root == null) return cached?.second ?: emptyList()
+        val con = root.optJSONArray("con")
+        val days = ArrayList<EpgDay>()
+        if (con != null) for (i in 0 until con.length()) {
+            val d = con.optJSONObject(i) ?: continue
+            val dt = normalizeDate(d.optString("datetime", "").ifBlank { want })
+            val pl = d.optJSONArray("progamlist") ?: continue
+            val progs = ArrayList<EpgProgram>()
+            for (j in 0 until pl.length()) {
+                val p = pl.optJSONObject(j) ?: continue
+                val nm = p.optString("name", "").trim()
+                if (nm.isEmpty()) continue
+                val stText = p.optString("startTime", "").trim()
+                val etText = p.optString("endTime", "").trim()
+                val stMin = parseTime(stText)
+                if (stMin < 0 || stMin >= 1440) continue
+                var etMin = parseTime(etText)
+                if (etMin < 0) etMin = (stMin + 30).coerceAtMost(1440)
+                else if (etMin == 0 && stMin > 0) etMin = 1440
+                else if (etMin <= stMin) etMin += 1440
+                if (etMin <= stMin) etMin = (stMin + 30).coerceAtMost(1440)
+                progs.add(EpgProgram(nm, stMin, etMin, stText, etText))
+            }
+            progs.sortBy { it.startMin }
+            days.add(EpgDay(dt, progs))
+        }
+        if (epgCache.size > 200) epgCache.clear()
+        epgCache[key] = now() to days
+        return days
     }
 
     /** 带 5 分钟缓存的云听信息获取（urlsFor/urlsForId/logoFor 共用，避免重复 POST） */
