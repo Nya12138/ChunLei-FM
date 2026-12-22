@@ -22,6 +22,7 @@ import com.chunlei.radio.data.GeoLoc
 import com.chunlei.radio.data.GlobalApi
 import com.chunlei.radio.data.CcshIptv
 import com.chunlei.radio.data.CnrSatellite
+import com.chunlei.radio.data.YunTingApi
 import com.chunlei.radio.data.CnGeo
 import com.chunlei.radio.data.GlobalCatalog
 import com.chunlei.radio.data.GlobalFmt
@@ -955,6 +956,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  渠道 2 GitHub Radio Playlists（AlonDrilich + popocoding，按国家 m3u）
      *  渠道 2.5 央广卫星 CDN（satellitepull.cnr.cn，150 个地方电台编码表）
      *  渠道 2.6 CCSH/IPTV（每日更新 live.m3u，只取音频类 CDN：喜马拉雅 xmcdn、satellitepull、qtfm 等）
+     *  渠道 2.7 云听（ytapi.radio.cn 实时接口，699 个台 ID 映射，返回带时效 token 的 HLS/MP3）
      *  渠道 3 RoamDial：合并同台多条记录的全部 streams
      *  渠道 4 本台已有候选 + StreamStore 缓存兜底
      * 去重后最多 16 条。
@@ -1020,6 +1022,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (!st.world) {
             runCatching {
                 CcshIptv.urlsFor(st.name).forEach { u -> out.add(u.trim()) }
+            }
+        }
+
+        // 渠道 2.7：云听（radio.cn 实时接口，worker/radio.m3u 699 个台的 ID 映射；返回 token 化 HLS/MP3 长效地址）
+        if (!st.world) {
+            runCatching {
+                YunTingApi.urlsFor(st.name).forEach { u -> out.add(u.trim()) }
             }
         }
 

@@ -175,6 +175,17 @@ object StationIcon {
                         return@withPermit bm
                     }
                 }
+                // 4.5) 云听台标兜底（broadcastLiveImg）
+                runCatching {
+                    val ytLogo = YunTingApi.logoFor(name)
+                    if (!ytLogo.isNullOrBlank()) {
+                        val bm = fetchBitmap(ytLogo)
+                        if (bm != null) {
+                            cache(name, bm)
+                            return@withPermit bm
+                        }
+                    }
+                }
                 // 5) 记未命中（内存 + 磁盘 7 天）
                 missing.add(name)
                 runCatching { miss?.let { File(it.path).also { m -> if (m.exists()) m.setLastModified(System.currentTimeMillis()) else m.createNewFile() } } }
