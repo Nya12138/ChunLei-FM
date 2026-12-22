@@ -10,7 +10,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Collections
 import java.util.Date
@@ -352,10 +351,10 @@ object YunTingApi {
     }
 
     /** 带 5 分钟缓存的云听信息获取（urlsFor/urlsForId/logoFor 共用，避免重复 POST） */
-    private fun infoCached(id: String): JSONObject? {
+    private fun infoCached(id: String, force: Boolean = false): JSONObject? {
         val now = now()
         val c = infoCache[id]
-        if (c != null && now - c.first < INFO_TTL && c.second.length() > 0) return c.second
+        if (!force && c != null && now - c.first < INFO_TTL && c.second.length() > 0) return c.second
         val o = fetchInfo(id) ?: return null
         if (o.length() > 0) {
             if (infoCache.size > 400) infoCache.clear()
@@ -420,5 +419,31 @@ object YunTingApi {
         }
         missing.add(name)
         null
+    }
+
+    /**
+     * 云听台标兜底：按云听 ID 直取 broadcastLiveImg。
+     * 覆盖签名网关全量 1228 台（logoFor 按台名只查 m3u 699 表，网关独有台查不到）。
+     */
+    suspend fun logoForId(id: String, force: Boolean = false): String? = withContext(Dispatchers.IO) {
+        val key = "id:" + id
+        if (!force) logoCache[key]?.let { return@withContext it }
+        val info = infoCached(id, force) ?: return@withContext null
+        val logo = info.optString("broadcastLiveImg", "").trim()
+        if (logo.startsWith("http")) {
+            logoCache[key] = logo
+            logo
+        } else null
+    }
+
+    /** 用目录自带的台标直链预热缓存（网关目录已带 image，免去逐台详情请求） */
+    fun warmLogo(id: String, url: String) {
+        if (url.startsWith("http")) logoCache["id:" + id] = url
+    }
+
+    /** 预热直链失效时清除缓存，让 logoForId 强制重拉详情 broadcastLiveImg（服务端可能已换新图） */
+    fun invalidateLogo(id: String) {
+        logoCache.remove("id:" + id)
+        infoCache.remove(id)
     }
 }

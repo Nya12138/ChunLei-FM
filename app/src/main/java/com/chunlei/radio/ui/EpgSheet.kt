@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chunlei.radio.data.Station
+import com.chunlei.radio.data.XimalayaApi
 import com.chunlei.radio.data.YunTingApi
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.vm.UiState
@@ -47,6 +48,14 @@ private fun minutesNow(): Int {
     val c = Calendar.getInstance()
     return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
 }
+
+/** 跨午夜节目（endMin>1440）已过零点且仍在其时段内时，把 now 归一到次日分钟数参与比较 */
+private fun effectiveNow(now: Int, start: Int, end: Int): Int =
+    if (end > 1440 && now < end - 1440) now + 1440 else now
+
+/** 节目是否已播完：兼容跨午夜 endMin>1440（次日 end-1440 结束，直到当晚 start 之前都算已播完） */
+private fun programExpired(now: Int, start: Int, end: Int): Boolean =
+    if (end <= 1440) now >= end else now >= end - 1440 && now < start
 
 private fun shiftDate(base: String, days: Int): String {
     val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -86,7 +95,18 @@ fun EpgSheet(
         val force = forceOnce
         forceOnce = false
         val days = try {
-            YunTingApi.epgFor(st.name, st.id, dateStr, force = force)
+            if (st.id.startsWith("xm-")) {
+                // 喜马拉雅详情只带当前节目一条（无全天节目单接口），仅今天展示
+                val np = XimalayaApi.nowProgram(st.id.removePrefix("xm-"), force = force)
+                if (offset == 0 && np != null) listOf(
+                    YunTingApi.EpgDay(
+                        dateStr,
+                        listOf(YunTingApi.EpgProgram(np.name, np.startMin, np.endMin, np.startText, np.endText))
+                    )
+                ) else emptyList()
+            } else {
+                YunTingApi.epgFor(st.name, st.id, dateStr, force = force)
+            }
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e // 切日被取消：不能把旧请求的空结果写回状态
         } catch (_: Throwable) {
@@ -99,7 +119,11 @@ fun EpgSheet(
         loading = false
         val cur = Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
         val idx = if (offset == 0 && programs.isNotEmpty()) {
-            val c = programs.indexOfFirst { cur >= it.startMin && cur < it.endMin }
+            val c = programs.indexOfFirst {
+                val eff = effectiveNow(cur, it.startMin, it.endMin)
+                eff >= it.startMin && eff < it.endMin
+            }
+            // 找不到正在播的：滚动到下一个节目；跨午夜节目未到 start 时也算"下一个"
             if (c >= 0) c else programs.indexOfFirst { it.startMin >= cur }.let { if (it < 0) programs.size - 1 else it }
         } else 0
         if (programs.isNotEmpty()) runCatching { listState.scrollToItem(idx.coerceIn(0, programs.size - 1)) }
@@ -111,11 +135,27 @@ fun EpgSheet(
             nowMin = minutesNow()
             val newToday = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
             if (newToday != todayStr) todayStr = newToday
+            // 喜马拉雅只有当前节目一条：进入下一段时强制重拉（跳过 10 分钟详情缓存）
+            if (st.id.startsWith("xm-") && programs.isNotEmpty()) {
+                val p = programs[0]
+                if (programExpired(nowMin, p.startMin, p.endMin)) {
+                    val np = runCatching { XimalayaApi.nowProgram(st.id.removePrefix("xm-"), force = true) }.getOrNull()
+                    if (np != null) {
+                        reqSeq++ // 作废在途 LaunchedEffect，防旧请求回写覆盖轮询结果
+                        programs = listOf(YunTingApi.EpgProgram(np.name, np.startMin, np.endMin, np.startText, np.endText))
+                        failed = false
+                        loading = false // 在途请求被作废时它不会清 loading，这里兜底避免卡在"正在加载"
+                    }
+                }
+            }
         }
     }
 
     val isToday = dateStr == todayStr
-    val curIndex = if (isToday) programs.indexOfFirst { nowMin >= it.startMin && nowMin < it.endMin } else -1
+    val curIndex = if (isToday) programs.indexOfFirst {
+        val eff = effectiveNow(nowMin, it.startMin, it.endMin)
+        eff >= it.startMin && eff < it.endMin
+    } else -1
     val dateLabel = when (offset) {
         -1 -> "昨天"
         0 -> "今天"
@@ -134,6 +174,7 @@ fun EpgSheet(
                             onDragStart = { total = 0f },
                             onHorizontalDrag = { _, drag -> total += drag },
                             onDragEnd = {
+                                if (st.id.startsWith("xm-")) return@detectHorizontalDragGestures // 喜马拉雅仅当前节目
                                 if (total > 80f) offset = (offset - 1).coerceAtLeast(-1)
                                 else if (total < -80f) offset = (offset + 1).coerceAtMost(1)
                             },
@@ -141,6 +182,7 @@ fun EpgSheet(
                     }
                     .pointerInput(offset) {
                         detectTapGestures(onLongPress = {
+                            if (st.id.startsWith("xm-")) return@detectTapGestures
                             // 长按循环切换：昨天 → 今天 → 明天 → 昨天
                             offset = if (offset >= 1) -1 else offset + 1
                         })
@@ -153,15 +195,19 @@ fun EpgSheet(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    "云听节目单 · $dateLabel（$dateStr）· 左右滑动/长按切换日期",
+                    if (st.id.startsWith("xm-")) "喜马拉雅当前节目 · 仅提供正在播出的节目"
+                    else "云听节目单 · $dateLabel（$dateStr）· 左右滑动/长按切换日期",
                     color = theme.sheetMuted, fontSize = 10.5.sp, lineHeight = 15.sp,
                 )
             }
             Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                ThemedChip(theme, "◀ 昨天", offset == -1, { offset = -1 })
-                ThemedChip(theme, "今天", offset == 0, { offset = 0 })
-                ThemedChip(theme, "明天 ▶", offset == 1, { offset = 1 })
+            // 喜马拉雅只有当前节目一条，无昨天/明天概念，隐藏日期切换
+            if (!st.id.startsWith("xm-")) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    ThemedChip(theme, "◀ 昨天", offset == -1, { offset = -1 })
+                    ThemedChip(theme, "今天", offset == 0, { offset = 0 })
+                    ThemedChip(theme, "明天 ▶", offset == 1, { offset = 1 })
+                }
             }
             Spacer(Modifier.height(6.dp))
             when {
@@ -177,7 +223,9 @@ fun EpgSheet(
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
                         Text(
-                            "该台暂无云听节目单（可能不在云听节目库，或当天尚未发布 / 网络异常）",
+                            if (st.id.startsWith("xm-"))
+                                "该台暂无当前节目信息（喜马拉雅仅提供正在播出的节目，或网络异常）"
+                            else "该台暂无云听节目单（可能不在云听节目库，或当天尚未发布 / 网络异常）",
                             color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
                         )
                         Spacer(Modifier.height(8.dp))
@@ -187,11 +235,12 @@ fun EpgSheet(
                 else -> {
                     LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                         itemsIndexed(programs, key = { i, p -> "$i-${p.startMin}-${p.name}" }) { i, p ->
+                            val eff = effectiveNow(nowMin, p.startMin, p.endMin)
                             val isCur = isToday && i == curIndex
-                            val isPast = offset < 0 || (isToday && p.endMin <= nowMin) // 昨天全部置灰 / 今天已播完置灰
+                            val isPast = offset < 0 || (isToday && programExpired(nowMin, p.startMin, p.endMin)) // 昨天全部置灰 / 今天已播完置灰
                             val isNext = isToday && curIndex >= 0 && i == curIndex + 1
                             val total = (p.endMin - p.startMin).coerceAtLeast(1)
-                            val frac = if (isCur) ((nowMin - p.startMin).toFloat() / total).coerceIn(0f, 1f) else 0f
+                            val frac = if (isCur) ((eff - p.startMin).toFloat() / total).coerceIn(0f, 1f) else 0f
                             Column(
                                 Modifier.fillMaxWidth().padding(vertical = 3.dp)
                                     .clip(RoundedCornerShape(12.dp))
@@ -234,7 +283,7 @@ fun EpgSheet(
                                     }
                                     Spacer(Modifier.height(4.dp))
                                     Text(
-                                        "已播 ${nowMin - p.startMin} 分钟 · 剩余 ${(p.endMin - nowMin).coerceAtLeast(0)} 分钟",
+                                        "已播 ${(eff - p.startMin).coerceAtLeast(0)} 分钟 · 剩余 ${(p.endMin - eff).coerceAtLeast(0)} 分钟",
                                         color = theme.sheetMuted, fontSize = 10.sp,
                                     )
                                 }

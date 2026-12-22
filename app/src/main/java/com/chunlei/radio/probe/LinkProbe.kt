@@ -14,11 +14,13 @@ import kotlin.math.roundToInt
  *  - HTTP 非 2xx → 失效
  *  - HLS（#EXTM3U / mpegurl）：解析主列表→变体→媒体列表，校验 #EXTINF/#EXT-X-TARGETDURATION，
  *    抓第一个分片并读最多 64KB / 1.8s 统计吞吐 kbps（分片 2xx 且非 HTML 才算可用）
- *  - 非 HLS：读最多 24KB / 2s 统计吞吐 kbps；音频魔数或 Content-Type 音频类才算可用，HTML/纯文本错误页拒绝
+ *  - 非 HLS：读最多 24KB / 2s 统计吞吐 kbps；音频魔数或 Content-Type 音频类才算可用，HTML/纯文本错误页拒绝；
+ *    读到一半异常：样本 <4KB 判「读取中断」失败，样本足够保留可用且吞吐按保守 ≤64kbps 计（避免误判或误选主源）
  *  - ms = 起播耗时；kbps = 实测吞吐；bitrate = 源码率估计（kbps，0=未知）：
- *      · MP3：跳过 ID3v2 后解析 MPEG Layer III 帧头码率表（并用下一帧同步字校验，防假同步）
+ *      · MP3：跳过 ID3v2（含 footer）后解析 MPEG Layer III 帧头码率表（并用下一帧同版本/同层/合法索引校验，防假同步）
  *      · AAC：ADTS 帧头（帧长×采样率/1024 推算）
- *      · HLS：主列表 BANDWIDTH 优先；其次首个分片 Content-Length/实际完整字节 ÷ EXTINF 时长
+ *      · HLS：#EXT-X-STREAM-INF 行优先 AVERAGE-BANDWIDTH、回退 BANDWIDTH（排除 I-FRAME-STREAM-INF）；
+ *             无则用首个分片 Content-Length（或正常读完的完整字节）÷ EXTINF 时长；分片读异常判失败不按半截字节算
  *    有了 kbps 与 bitrate 就能算「带宽余量倍数 = 实测吞吐 ÷ 源码率」，低带宽时选余量最大的源
  */
 object LinkProbe {
@@ -71,6 +73,13 @@ object LinkProbe {
         return resolve(base, uri)
     }
 
+    /** 播放列表里是否已有完整的「#EXT-X-STREAM-INF 行 + 紧随的 URI 行」（避免首包截断时重复拉取、或漏拉变体） */
+    private fun hasVariantUri(playlist: String): Boolean {
+        val lines = playlist.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val i = lines.indexOfFirst { it.startsWith("#EXT-X-STREAM-INF") }
+        return i >= 0 && lines.drop(i + 1).any { it.isNotEmpty() && !it.startsWith("#") }
+    }
+
     private fun fetchText(url: String, timeoutMs: Int, maxBytes: Int = 4096): String {
         var conn: HttpURLConnection? = null
         try {
@@ -102,11 +111,13 @@ object LinkProbe {
 
     private fun u8(b: Byte): Int = b.toInt() and 0xFF
 
-    /** 主列表 #EXT-X-STREAM-INF 的 BANDWIDTH（bps → kbps） */
+    /** 主列表 #EXT-X-STREAM-INF 的 BANDWIDTH（bps → kbps）：只在 STREAM-INF 行内取（排除 I-FRAME-STREAM-INF），优先 AVERAGE-BANDWIDTH 平均值 */
     private fun parseHlsBandwidthKbps(text: String): Int {
         // 注意可能是 “:BANDWIDTH=…”（紧跟冒号）或 “,BANDWIDTH=…”；排除 AVERAGE-BANDWIDTH（前面是 -）
-        val m = Regex("(?:^|[:,\\s])BANDWIDTH=(\\d+)").find(text) ?: return 0
-        val bps = m.groupValues[1].toLongOrNull() ?: return 0
+        val line = text.lines().firstOrNull { it.trimStart().startsWith("#EXT-X-STREAM-INF") } ?: return 0
+        val avg = Regex("(?:^|[:,\\s])AVERAGE-BANDWIDTH=(\\d+)").find(line)
+        val bw = Regex("(?:^|[:,\\s])BANDWIDTH=(\\d+)").find(line)
+        val bps = (avg ?: bw)?.groupValues?.get(1)?.toLongOrNull() ?: return 0
         return if (bps <= 0L) 0 else (bps / 1000L).toInt().coerceIn(1, 20_000)
     }
 
@@ -135,9 +146,11 @@ object LinkProbe {
         var off = 0
         if (u8(buf[0]) == 0x49 && u8(buf[1]) == 0x44 && u8(buf[2]) == 0x33) {
             if (n < 10) return 0
+            val flags = u8(buf[5])
             val size = ((u8(buf[6]) and 0x7F) shl 21) or ((u8(buf[7]) and 0x7F) shl 14) or
                 ((u8(buf[8]) and 0x7F) shl 7) or (u8(buf[9]) and 0x7F)
-            off = 10 + size
+            // ID3v2.4 footer 标志位（flags bit4）时标签尾还带 10 字节 footer
+            off = 10 + size + (if ((flags and 0x10) != 0) 10 else 0)
             if (off < 0 || off + 8 > n) return 0
         }
         val brV1L3 = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
@@ -167,10 +180,17 @@ object LinkProbe {
             val frameLen = (if (isV1) 144 else 72) * br * 1000 / sr + pad
             if (frameLen < 24) { i++; continue }
             val next = i + frameLen
-            val nextSync = next + 1 < n && u8(buf[next]) == 0xFF && (u8(buf[next + 1]) and 0xE0) == 0xE0
+            val hasNext = next + 3 < n
+            val nextSync = hasNext &&
+                u8(buf[next]) == 0xFF &&
+                (u8(buf[next + 1]) and 0xE0) == 0xE0 &&
+                ((u8(buf[next + 1]) ushr 3) and 0x03) == ver &&
+                ((u8(buf[next + 1]) ushr 1) and 0x03) == layer &&
+                ((u8(buf[next + 2]) ushr 4) and 0x0F) in 1..14 &&
+                ((u8(buf[next + 2]) ushr 2) and 0x03) < 3
             if (nextSync) return br
-            // 缓冲末尾不足以校验下一帧：只接受第一个疑似帧（仍在开头附近）
-            if (next + 1 >= n && i - off < 2048) return br
+            // 缓冲末尾不足以校验下一帧：只接受开头附近的首个完整帧头（避免随机数据假同步）
+            if (!hasNext && i - off < 512) return br
             i++
         }
         return 0
@@ -226,8 +246,8 @@ object LinkProbe {
                 if (isPlaylist) {
                     runCatching { conn.disconnect() }
                     var pl = head
-                    // 首包可能截断在任意位置：没有 EXTINF（主列表或媒体列表内容未读完）时再拉一次完整列表
-                    if (!pl.contains("#EXTINF")) {
+                    // 首包可能截断在任意位置：既无完整媒体列表（EXTINF）也无完整主列表（STREAM-INF+URI）时再拉一次完整列表
+                    if (!pl.contains("#EXTINF") && !hasVariantUri(pl)) {
                         val more = fetchText(url, timeoutMs, 8192)
                         if (more.length > pl.length) pl = more
                     }
@@ -268,11 +288,21 @@ object LinkProbe {
                         var total = 0
                         var firstSegMs = -1L
                         var segFinished = false
+                        var segReadErr = false
                         while (total < buf.size && SystemClock.elapsedRealtime() - segStart < 1800) {
-                            val r = runCatching { sIns.read(buf, total, buf.size - total) }.getOrDefault(-1)
-                            if (r <= 0) { segFinished = true; break }
+                            val r = try {
+                                sIns.read(buf, total, buf.size - total)
+                            } catch (_: Exception) {
+                                segReadErr = true
+                                -2
+                            }
+                            if (r == -1) { segFinished = true; break } // 正常 EOF = 分片读完
+                            if (r <= 0) break // 读异常/0：不能当作完整分片
                             total += r
                             if (firstSegMs < 0) firstSegMs = SystemClock.elapsedRealtime() - t0
+                        }
+                        if (segReadErr) {
+                            return@withContext ProbeResult(false, sc, "分片读取中断", firstSegMs.coerceAtLeast(0L))
                         }
                         if (total <= 0 || firstSegMs < 0) {
                             return@withContext ProbeResult(false, sc, "分片无数据", SystemClock.elapsedRealtime() - t0)
@@ -307,13 +337,22 @@ object LinkProbe {
                 var total = minOf(n0, buf.size)
                 System.arraycopy(firstBuf, 0, buf, 0, total)
                 val start = SystemClock.elapsedRealtime()
+                var bodyErr = false
                 while (total < buf.size && SystemClock.elapsedRealtime() - start < 2000) {
-                    val r = runCatching { ins.read(buf, total, buf.size - total) }.getOrDefault(-1)
+                    val r = try {
+                        ins.read(buf, total, buf.size - total)
+                    } catch (_: Exception) {
+                        bodyErr = true
+                        -2
+                    }
                     if (r <= 0) break
                     total += r
                 }
+                if (bodyErr && total < 4096) return@withContext ProbeResult(false, code, "读取中断", firstMs)
                 val elapsed = (SystemClock.elapsedRealtime() - t0).coerceAtLeast(1L)
-                val kbps = ((total.toLong() * 8L * 1000L) / elapsed).toInt()
+                val kbpsRaw = ((total.toLong() * 8L * 1000L) / elapsed).toInt()
+                // 读到一半中断（但已有足够样本）：保留可用，吞吐按保守低值（≤64kbps）计，避免被误选为主源
+                val kbps = if (bodyErr) minOf(kbpsRaw, 64) else kbpsRaw
                 val html = head.trimStart().startsWith("<")
                 val b0 = if (head.isNotEmpty()) head[0].code else -1
                 val b1 = if (head.length > 1) head[1].code else -1
@@ -332,6 +371,8 @@ object LinkProbe {
                 }
                 val br = if (ok) detectBitrateKbps(buf, total) else 0
                 ProbeResult(ok, code, note, firstMs, kbps, br)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: SocketTimeoutException) {
                 ProbeResult(false, 0, "超时", SystemClock.elapsedRealtime() - t0)
             } catch (e: IOException) {

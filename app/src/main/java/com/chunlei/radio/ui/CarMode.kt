@@ -678,7 +678,7 @@ private fun CarChinaPage(
                     theme, st, provNameMap,
                     state.current?.id == st.id,
                     state.playback == Playback.PLAYING && state.current?.id == st.id,
-                ) { vm.play(st, shown) }
+                ) { vm.play(st, allList) }
             }
             if (hasMore) {
                 items(3) { CarSkeletonRow(theme) }

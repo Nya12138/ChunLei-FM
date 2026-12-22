@@ -186,13 +186,46 @@ object StationIcon {
                     }
                 }
                 // 4) 云听台标兜底（broadcastLiveImg，国内台优先于 RB favicon）
+                //    yt- 台按 ID 直取（覆盖签名网关全量 1228 台）；其余按台名查 m3u 699 表
                 runCatching {
-                    val ytLogo = YunTingApi.logoFor(name)
+                    val isXm = stationId?.startsWith("xm-") == true
+                    val ytId = stationId?.takeIf { it.startsWith("yt-") }?.removePrefix("yt-")
+                    // xm- 台跳过云听按名兜底，避免误用云听同名台台标（交由 4.2 喜马拉雅封面处理）
+                    val ytLogo = when {
+                        ytId != null -> YunTingApi.logoForId(ytId)
+                        isXm -> null
+                        else -> YunTingApi.logoFor(name)
+                    }
                     if (!ytLogo.isNullOrBlank()) {
                         val bm = fetchBitmap(ytLogo)
                         if (bm != null) {
                             cache(name, bm)
                             return@withPermit bm
+                        }
+                        // 预热直链（目录 image）失效：清掉坏缓存，再取一次详情 broadcastLiveImg 兜底
+                        if (ytId != null) {
+                            YunTingApi.invalidateLogo(ytId)
+                            val fresh = YunTingApi.logoForId(ytId, force = true)
+                            if (!fresh.isNullOrBlank()) {
+                                val bm2 = fetchBitmap(fresh)
+                                if (bm2 != null) {
+                                    cache(name, bm2)
+                                    return@withPermit bm2
+                                }
+                            }
+                        }
+                    }
+                }
+                // 4.2) 喜马拉雅台标兜底（详情封面 coverSmall/coverLarge）
+                if (stationId != null && stationId.startsWith("xm-")) {
+                    runCatching {
+                        val xmLogo = XimalayaApi.logoForId(stationId.removePrefix("xm-"))
+                        if (!xmLogo.isNullOrBlank()) {
+                            val bm = fetchBitmap(xmLogo)
+                            if (bm != null) {
+                                cache(name, bm)
+                                return@withPermit bm
+                            }
                         }
                     }
                 }

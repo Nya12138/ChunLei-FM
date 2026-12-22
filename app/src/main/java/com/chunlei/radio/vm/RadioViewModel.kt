@@ -23,6 +23,8 @@ import com.chunlei.radio.data.GlobalApi
 import com.chunlei.radio.data.CcshIptv
 import com.chunlei.radio.data.CnrSatellite
 import com.chunlei.radio.data.YunTingApi
+import com.chunlei.radio.data.YunTingCatalog
+import com.chunlei.radio.data.XimalayaApi
 import com.chunlei.radio.data.CnGeo
 import com.chunlei.radio.data.GlobalCatalog
 import com.chunlei.radio.data.GlobalFmt
@@ -73,16 +75,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import java.util.Locale
 
 enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
 
-/** 播放队列持久化上限（防止「全部」页超大列表把本地状态 JSON 撑爆；超出部分仅本次运行内有效） */
-private const val MAX_PLAY_QUEUE_PERSIST = 4000
 
 /** 带宽余量阈值：实测吞吐 ≥ 源码率 × 1.5 视为“带宽充足”，抗波动余量才够（避免选上刚好贴线的源） */
 private const val SAFE_LINK_RATIO = 1.5f
+
+/** 探测不到源码率时的中性估计（典型电台码率；音质排序与余量计算共用同一估值，口径保持一致） */
+private const val UNKNOWN_BITRATE_KBPS = 128
 
 data class ScanState(
     val running: Boolean = false,
@@ -179,6 +183,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var autoPlayPending = false
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
+    /** id→台 并发索引：与 UiState 在同一把 indexLock 内成对替换/更新（见 refresh / patchStationInState） */
+    @Volatile
+    private var allIndex: Map<String, Station> = java.util.concurrent.ConcurrentHashMap()
+    private val indexLock = Any()
+    /** 交互/点播测速共享闸门（autoFetch/refetch/首播取流/yt/xm 共用，避免低带宽互相抢带宽） */
+    private val probeSem = Semaphore(4)
+    /** 后台批量（全量同步/自动修复）单独限流 2：不占用交互的 4 个许可，避免拖住首次起播探测 */
+    private val syncProbeSem = Semaphore(2)
     private var watchdog: Job? = null
     /**
      * 播放队列：最近一次点播时所在列表的电台 id（像音乐软件：从哪个列表点的台，队列就是那个列表）。
@@ -186,29 +198,54 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      */
     @Volatile
     private var navScopeIds: List<String> = emptyList()
-    /** 最近打开行「更多」菜单时所在列表的 id（菜单里点「立即播放」据此确定播放队列） */
+    @Volatile
+    private var navScopeSet: Set<String> = emptySet()
+    /** 最近一次打开行「更多」菜单时的台 id + 所在列表 id（只对该台生效，用后/换菜单/清空后失效） */
     @Volatile
     private var rowMenuQueueIds: List<String> = emptyList()
+    @Volatile
+    private var rowMenuStationId: String = ""
 
-    /** 行「更多」被点击：记录该行所在列表（只记候选队列，不改当前播放队列） */
-    fun noteRowMenuList(stations: List<Station>) {
+    /** 行「更多」被点击：记录「该台 + 该行所在列表」（只记候选队列，不改当前播放队列；仅打开该台的菜单有效） */
+    fun noteRowMenuList(st: Station, stations: List<Station>) {
         val ids = stations.map { it.id }.filter { it.isNotBlank() }.distinct()
-        if (ids.isNotEmpty()) rowMenuQueueIds = ids
+        rowMenuQueueIds = if (ids.isNotEmpty()) ids else emptyList()
+        rowMenuStationId = if (ids.isNotEmpty()) st.id else ""
     }
 
-    /** 设置播放队列并同步写入 store（随 play 里的 scheduleSave 落盘） */
-    private fun applyPlayQueue(ids: List<String>) {
+    /** 清空行菜单候选队列（Hero/其它入口打开菜单、重置库时调用，避免陈旧 hint 误改队列） */
+    fun clearRowMenuHint() {
+        rowMenuQueueIds = emptyList()
+        rowMenuStationId = ""
+    }
+
+    /**
+     * 设置播放队列并同步写入 store（随 play 里的 scheduleSave 落盘）。
+     * 超过 RadioStore.MAX_PLAY_QUEUE 的巨列表（如「全部」页数千条）：取「以点播台为中心的环形窗口」，
+     * 内存队列与持久化队列都取同一窗口，保证重启前后行为一致（窗口内约可前后切 2000 台）。
+     */
+    private fun applyPlayQueue(ids: List<String>, anchorId: String? = null) {
         val clean = ids.filter { it.isNotBlank() }.distinct()
-        if (clean.isEmpty() || clean == navScopeIds) return
-        navScopeIds = clean
+        if (clean.isEmpty()) return
+        val final = if (clean.size <= RadioStore.MAX_PLAY_QUEUE) clean else {
+            val anchor = anchorId?.takeIf { it in clean } ?: clean.first()
+            val ai = clean.indexOf(anchor)
+            val start = ((ai - RadioStore.MAX_PLAY_QUEUE / 2) % clean.size + clean.size) % clean.size
+            List(RadioStore.MAX_PLAY_QUEUE) { clean[(start + it) % clean.size] }
+        }
+        if (final == navScopeIds) return
+        navScopeIds = final
+        navScopeSet = final.toHashSet()
         store.playQueue.clear()
-        store.playQueue.addAll(clean.take(MAX_PLAY_QUEUE_PERSIST))
+        store.playQueue.addAll(final)
     }
 
-    /** 操作菜单「立即播放」：按打开菜单时所在列表定播放队列（该列表不含此台时保持原队列，由 stepStation 回退本地队列） */
+    /** 操作菜单「立即播放」：按打开菜单时所在列表定播放队列（hint 仅匹配该台，用后清空；不匹配则保持原队列） */
     fun playFromMenu(st: Station) {
         val hint = rowMenuQueueIds
-        if (hint.contains(st.id)) applyPlayQueue(hint)
+        val match = rowMenuStationId == st.id && hint.contains(st.id)
+        clearRowMenuHint()
+        if (match) applyPlayQueue(hint, anchorId = st.id)
         play(st)
     }
 
@@ -254,7 +291,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (activeIdForEpg() != st.id) return@launch
                 val today = dayFmt.format(java.util.Date())
                 val days = try {
-                    YunTingApi.epgFor(st.name, st.id, today, force = epgForce)
+                    if (st.id.startsWith("xm-")) {
+                        // 喜马拉雅详情只带当前节目一条，Hero/通知栏也用它，避免按台名误匹配云听同名台
+                        val np = XimalayaApi.nowProgram(st.id.removePrefix("xm-"), force = epgForce)
+                        if (np != null) listOf(YunTingApi.EpgDay(today, listOf(
+                            YunTingApi.EpgProgram(np.name, np.startMin, np.endMin, np.startText, np.endText)
+                        ))) else emptyList()
+                    } else {
+                        YunTingApi.epgFor(st.name, st.id, today, force = epgForce)
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -263,7 +308,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (mySeq != epgSeq || activeIdForEpg() != st.id) return@launch
                 val cal = java.util.Calendar.getInstance()
                 val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-                val cur = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull { mins >= it.startMin && mins < it.endMin }
+                // 跨午夜节目（endMin>1440）：过零点后补 1440 再与 [start,end) 比较，与 programExpired 口径一致
+                val cur = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull {
+                    val eff = if (it.endMin > 1440 && mins < it.endMin - 1440) mins + 1440 else mins
+                    eff >= it.startMin && eff < it.endMin
+                }
                 val newName = cur?.name ?: ""
                 val newTime = cur?.let { "${it.startText}–${it.endText}" } ?: ""
                 if (mySeq == epgSeq && activeIdForEpg() == st.id) {
@@ -358,6 +407,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         StationIcon.init(application)
         CcshIptv.init(application)
         YunTingApi.init(application)
+        YunTingCatalog.init(application)
+        XimalayaApi.init(application)
         runCatching {
             val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
             cm.registerDefaultNetworkCallback(netCallback)
@@ -390,9 +441,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             worldLoc = worldGeo.fromGeo(store.geo, provIds)
             StreamStore.load(application)
             refresh()
-            // 恢复上次点播所在列表作为播放队列（重启后「上一个/下一个」仍按那个列表切换）
-            runCatching { navScopeIds = store.playQueue.map { alias(it) ?: it }.distinct() }
+            // 恢复上次点播所在列表作为播放队列（alias 映射用 refresh 里建好的 aliasIds）；放到主线程再写入并同步桥接队列，
+            // 保证 restoreLast/maybeAutoPlay/已有的服务接管路径都用上恢复后的队列，也避免与 UI 点击并发写
+            val restoredQueue = runCatching {
+                store.playQueue.map { alias(it) ?: it }.filter { it.isNotBlank() }.distinct().take(RadioStore.MAX_PLAY_QUEUE)
+            }.getOrDefault(emptyList())
             withContext(Dispatchers.Main) {
+                navScopeIds = restoredQueue
+                navScopeSet = restoredQueue.toHashSet()
+                updateQueue()
                 restoreLast()
                 maybeAutoPlay()
                 autoLocateByIpOnFirstLaunch()
@@ -404,17 +461,47 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            // 云听目录（699 台）：在世界/中国地理/首屏就绪之后再加载（不与 jCn 竞态、不阻塞首屏）
+            // 云听目录：m3u 699 台先就绪，官方签名网关全量 1228 台与喜马拉雅 516 台随后补入
             val yt = runCatching { YunTingApi.entries() }.getOrDefault(emptyList())
             if (yt.isNotEmpty()) {
                 val built = runCatching { buildYtStations(yt) }.getOrDefault(emptyList())
                 withContext(Dispatchers.Main) {
                     ytStations = built
                     runCatching { refresh() }
-                    // 上次播放的是云听目录台：当初还没目录导致 restoreLast 没找到，现在补一次
                     if (currentStation == null && store.last != null) {
                         restoreLast()
                         maybeAutoPlay()
+                    }
+                }
+            }
+            // 官方签名网关：补 m3u 缺失的地市台（网关独有 644 台）；同名以 m3u 官方台名为准
+            val ytFull = runCatching { YunTingCatalog.entries() }.getOrDefault(emptyList())
+            if (ytFull.isNotEmpty()) {
+                // 目录自带台标直链预热：台标零额外请求即可显示（详情接口仅作兜底）
+                for (e in ytFull) if (e.image.isNotBlank()) YunTingApi.warmLogo(e.id, e.image)
+                val built = runCatching { buildYtFullStations(ytFull) }.getOrDefault(emptyList())
+                withContext(Dispatchers.Main) {
+                    val names = ytStations.map { it.name.intern() }.toHashSet()
+                    val ids = ytStations.map { it.id }.toHashSet()
+                    val add = built.filter { it.name !in names && it.id !in ids }
+                    ytStations = ytStations + add
+                    runCatching { refresh() }
+                    if (currentStation == null && store.last != null) {
+                        restoreLast(); maybeAutoPlay()
+                    }
+                }
+            }
+            // 喜马拉雅直播电台：仅补云听没有的台，同名以云听为准
+            val xm = runCatching { XimalayaApi.entries() }.getOrDefault(emptyList())
+            if (xm.isNotEmpty()) {
+                val built = runCatching { buildXmStations(xm) }.getOrDefault(emptyList())
+                withContext(Dispatchers.Main) {
+                    val keys = HashSet(ytStations.map { dedupKey(it.name, it.prov) })
+                    val add = built.filter { dedupKey(it.name, it.prov) !in keys }
+                    ytStations = ytStations + add
+                    runCatching { refresh() }
+                    if (currentStation == null && store.last != null) {
+                        restoreLast(); maybeAutoPlay()
                     }
                 }
             }
@@ -496,6 +583,103 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
         return out
     }
+
+    /** 云听官方签名网关条目 → Station（group 用中文省名，复用现有省市推断） */
+    private fun buildYtFullStations(list: List<YunTingCatalog.Entry>): List<Station> {
+        if (list.isEmpty()) return emptyList()
+        val out = ArrayList<Station>(list.size)
+        val seen = HashSet<String>()
+        for (e in list) {
+            val name = e.name.trim()
+            if (name.isEmpty() || !seen.add(name + "|" + e.id)) continue
+            val area = CnGeo.areaOf(name)
+            val gProv = CnGeo.provIdOfZhGroup(e.province)
+            val prov = when {
+                gProv.isNotBlank() -> gProv
+                e.province == "国家" || CnGeo.isNational(name) -> "cn"
+                area != null && area.second.isNotBlank() -> area.second
+                else -> CnGeo.provFromName(name).ifBlank { "other" }
+            }
+            val city = area?.first?.takeIf { it.isNotBlank() && area.second == prov } ?: ""
+            out.add(
+                Station(
+                    id = "yt-" + e.id,
+                    name = name,
+                    prov = prov.intern(),
+                    city = city.intern(),
+                    cat = GlobalFmt.catOf("", emptyList()),
+                    url = "",
+                    alts = emptyList(),
+                    src = "yunting",
+                    freq = "",
+                    builtin = true,
+                    custom = false,
+                    edited = false,
+                    verified = false,
+                    world = false,
+                )
+            )
+        }
+        return out
+    }
+
+    /** 喜马拉雅直播台 → Station（id 前缀 xm-；分类沿用统一分类口径） */
+    private fun buildXmStations(list: List<XimalayaApi.Entry>): List<Station> {
+        if (list.isEmpty()) return emptyList()
+        val out = ArrayList<Station>(list.size)
+        val seen = HashSet<String>()
+        for (e in list) {
+            val name = e.name.trim()
+            if (name.isEmpty()) continue
+            val area = CnGeo.areaOf(name)
+            val prov = when {
+                area != null && area.second.isNotBlank() -> area.second
+                CnGeo.isNational(name) -> "cn"
+                else -> CnGeo.provFromName(name).ifBlank { "other" }
+            }
+            // 喜马拉雅不同 radioId 可能同名，按「省份+归一名称」去重，保留各地同名台
+            if (!seen.add(dedupKey(name, prov))) continue
+            val city = area?.first?.takeIf { it.isNotBlank() && area.second == prov } ?: ""
+            out.add(
+                Station(
+                    id = "xm-" + e.id,
+                    name = name,
+                    prov = prov.intern(),
+                    city = city.intern(),
+                    cat = GlobalFmt.catOf("", emptyList()),
+                    url = "",
+                    alts = emptyList(),
+                    src = "ximalaya",
+                    freq = "",
+                    builtin = true,
+                    custom = false,
+                    edited = false,
+                    verified = false,
+                    world = false,
+                )
+            )
+        }
+        return out
+    }
+
+    /** 台名归一（去后缀/标点）用于跨源去重：喜马拉雅副本不得覆盖云听官方台 */
+    private fun normalizeStationName(name: String): String {
+        var s = name.trim()
+        // 长后缀在前，否则「广播」会先命中导致「综合广播/新闻广播」不可达
+        for (suffix in NAME_SUFFIXES) {
+            if (s.endsWith(suffix)) s = s.removeSuffix(suffix)
+        }
+        return s.replace(NAME_PUNCT, "").lowercase()
+    }
+
+    private val NAME_SUFFIXES = listOf(
+        "人民广播电台", "广播电台", "综合广播", "新闻广播", "交通广播", "音乐广播",
+        "广播", "电台", "频率", "频道", "之声",
+    )
+    private val NAME_PUNCT = Regex("[\\s（）()·\\-—_.、,，]")
+
+    /** 跨源去重键：台名归一 + 省份，避免多地同名台（如各地「新闻广播」）互相误删 */
+    private fun dedupKey(name: String, prov: String): String = prov + "|" + normalizeStationName(name)
 
     private fun globalAsStations(): List<Station> {
         if (!GlobalCatalog.isLoaded) {
@@ -685,39 +869,46 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val hidden = store.hidden.toSet()
         val deleted = store.deleted.toSet()
         val visible = all.filter { it.id !in hidden && it.id !in deleted }
-        // 修正当前电台对象（可能被重新配置过）
-        currentStation = currentStation?.let { cur -> all.firstOrNull { it.id == cur.id } ?: cur }
-        _ui.update { st ->
-            st.copy(
-                ready = true,
-                all = all,
-                visible = visible,
-                provs = db.provinces,
-                provOrder = db.provOrder,
-                geo = store.geo,
-                favs = store.favs.map { alias(it) ?: it }.toSet(),
-                recent = store.recent.map { alias(it) ?: it }.distinct().toList(),
-                presets = store.presets.map { it?.let { id -> alias(id) ?: id } },
-                hidden = hidden,
-                deleted = deleted,
-                dead = store.dead.toMap(),
-                deadIgnored = store.deadIgnored.toSet(),
-                custom = custom,
-                current = currentStation,
-                volume = store.volume,
-                lastScan = store.lastScan,
-                theme = store.theme,
-                island = store.island,
-                world = worldLoc,
-                global = st.global,
-                homeChips = store.homeChips.toList(),
-            )
+        // id→台 索引：整表构建后原子替换（不原地 clear，避免并发读看到空表）；
+        // 与 _ui.update 放在同一把 indexLock 内成对更新，避免 allIndex 与 UiState.all 来自不同批次
+        val idx = java.util.concurrent.ConcurrentHashMap<String, Station>(all.size * 2)
+        for (s in all) idx[s.id] = s
+        synchronized(indexLock) {
+            allIndex = idx
+            // 修正当前电台对象（可能被重新配置过）：走索引 O(1)
+            currentStation = currentStation?.let { cur -> allIndex[cur.id] ?: cur }
+            _ui.update { st ->
+                st.copy(
+                    ready = true,
+                    all = all,
+                    visible = visible,
+                    provs = db.provinces,
+                    provOrder = db.provOrder,
+                    geo = store.geo,
+                    favs = store.favs.map { alias(it) ?: it }.toSet(),
+                    recent = store.recent.map { alias(it) ?: it }.distinct().toList(),
+                    presets = store.presets.map { it?.let { id -> alias(id) ?: id } },
+                    hidden = hidden,
+                    deleted = deleted,
+                    dead = store.dead.toMap(),
+                    deadIgnored = store.deadIgnored.toSet(),
+                    custom = custom,
+                    current = currentStation,
+                    volume = store.volume,
+                    lastScan = store.lastScan,
+                    theme = store.theme,
+                    island = store.island,
+                    world = worldLoc,
+                    global = st.global,
+                    homeChips = store.homeChips.toList(),
+                )
+            }
         }
         updateQueue()
     }
 
     private fun restoreLast() {
-        val st = _ui.value.all.firstOrNull { it.id == alias(store.last) } ?: return
+        val st = station(store.last) ?: return
         if (pendingMediaStation?.id == st.id) pendingMediaStation = null
         currentStation = st
         _ui.update { it.copy(current = st) }
@@ -725,7 +916,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         autoPlayPending = true
     }
 
-    private fun station(id: String?): Station? = if (id == null) null else _ui.value.all.firstOrNull { it.id == (alias(id) ?: id) }
+    private fun station(id: String?): Station? {
+        if (id == null) return null
+        return allIndex[alias(id) ?: id]
+    }
+
+    /** 队列内可播放的台：隐藏/回收站里的台不参与上一台/下一台（当前正在播的台除外） */
+    private fun stationInQueue(id: String): Station? {
+        val st = station(id) ?: return null
+        val s = _ui.value
+        if (st.id != currentStation?.id && (st.id in s.hidden || st.id in s.deleted)) return null
+        return st
+    }
 
     /** 省名；全球电台 / 全球收藏用 ISO 国家码作 prov 时返回 GeoNames 本地化国家名 */
     fun provName(id: String): String = db.provName(id).ifBlank {
@@ -956,7 +1158,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun play(st: Station, from: List<Station>? = null) {
         if (from != null && from.isNotEmpty()) {
             val ids = from.map { it.id }.filter { it.isNotBlank() }
-            applyPlayQueue(if (st.id in ids) ids else listOf(st.id) + ids)
+            applyPlayQueue(if (st.id in ids) ids else listOf(st.id) + ids, anchorId = st.id)
         }
         candToken++
         pendingMediaStation = null
@@ -966,7 +1168,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         lastFailedUrl = null
         lastFailedStation = null
         // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
-        val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L && !st.id.startsWith("yt-")
+        val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L &&
+            !st.id.startsWith("yt-") && !st.id.startsWith("xm-")
         // 最近播放记录
         store.recent.remove(st.id)
         store.recent.add(0, st.id)
@@ -991,6 +1194,39 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun reallyPlay(st: Station) {
+        // 喜马拉雅直播台（id = xm-{ID}）：实时取详情里最新 HLS（aac64/aac24/ts）→ 测速 → 最快起播
+        if (st.id.startsWith("xm-")) {
+            playRun++
+            watchdog?.cancel()
+            _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取喜马拉雅流…") }
+            viewModelScope.launch {
+                val token = ++candToken
+                val ys: List<String> = runCatching { XimalayaApi.urlsForId(st.id.removePrefix("xm-")) }.getOrDefault(emptyList<String>())
+                if (token != candToken || currentStation?.id != st.id) return@launch
+                if (_ui.value.playback == Playback.PAUSED) return@launch
+                android.util.Log.e("PlaySrc", "xm stream for " + st.name + " -> " + ys.joinToString(" | ") { it.take(70) })
+                if (ys.isNotEmpty()) {
+                    // 首播探测加超时：极端慢源/排队不无限等，超时直接用接口给的顺序起播（保持原顺序容错）
+                    val ranked = withTimeoutOrNull(12_000) { rankBySpeed(ys) } ?: emptyList()
+                    // 测速期间用户可能切台/暂停：二次校验，防旧请求覆盖新播放（与 yt- 分支一致）
+                    if (token != candToken || currentStation?.id != st.id) return@launch
+                    if (_ui.value.playback == Playback.PAUSED) return@launch
+                    val primary = if (ranked.isEmpty()) ys.first() else (pickBest(ranked) ?: ranked.first()).url
+                    val rest = if (ranked.isEmpty()) ys.filter { it != primary } else ranked.map { it.url }.filter { it != primary }
+                    cands = (listOf(primary) + rest + st.candidates)
+                        .filter { it.startsWith("http") }.distinct().take(16)
+                    candIdx = 0
+                    playRun++
+                    playCandidate(0)
+                } else {
+                    cands = st.candidates
+                    if (cands.isEmpty()) fetchStreamThenPlay(st) else {
+                        candIdx = 0; playRun++; playCandidate(0)
+                    }
+                }
+            }
+            return
+        }
         // 云听目录台（id = yt-{ID}）：直接按云听 ID 实时取多路流（带时效 token）→ 测速 → 最快起播
         if (st.id.startsWith("yt-")) {
             playRun++
@@ -1003,10 +1239,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 if (_ui.value.playback == Playback.PAUSED) return@launch // 期间用户暂停：不要自动续播
                 android.util.Log.e("PlaySrc", "yt stream for " + st.name + " -> " + ys.joinToString(" | ") { it.take(70) })
                 if (ys.isNotEmpty()) {
-                    val ranked = rankBySpeed(ys)
-                    val best = pickBest(ranked) ?: ranked.first()
-                    val primary = best.url
-                    val rest = ranked.map { it.url }.filter { it != primary }
+                    // 首播探测超时兜底：超时直接用云听返回的顺序起播，避免界面长期停在“正在获取云听流…”
+                    val ranked = withTimeoutOrNull(12_000) { rankBySpeed(ys) } ?: emptyList()
+                    val primary = if (ranked.isEmpty()) ys.first() else (pickBest(ranked) ?: ranked.first()).url
+                    val rest = if (ranked.isEmpty()) ys.filter { it != primary } else ranked.map { it.url }.filter { it != primary }
                     if (token != candToken || currentStation?.id != st.id) return@launch
                     if (_ui.value.playback == Playback.PAUSED) return@launch
                     cands = ((listOf(primary) + rest) + st.candidates + (StreamStore.get(application, "cn:" + st.id)?.let { listOf(it.url) + it.alts } ?: emptyList()))
@@ -1071,9 +1307,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 scheduleFetchRetry(st, run)
                 return@launch
             }
-            val ranked = rankBySpeed(urls)
+            // 测速加超时兜底：极端慢源/队列拥挤时不无限等待；超时直接用渠道顺序第一个地址起播，不把未测速结果写入 syncAt
+            val ranked = withTimeoutOrNull(12_000) { rankBySpeed(urls) }
             if (run != playRun || currentStation?.id != st.id || token != candToken) return@launch
             if (_ui.value.playback == Playback.PAUSED) return@launch
+            if (ranked == null) {
+                val quick = urls.map { it.trim() }.filter { it.startsWith("http") }.distinct().take(16)
+                if (quick.isEmpty()) {
+                    scheduleFetchRetry(st, run)
+                    return@launch
+                }
+                cands = quick
+                candIdx = 0
+                playCandidate(0)
+                return@launch
+            }
             val best = pickBest(ranked) ?: ranked.first()
             val ordered = ranked.map { it.url }
             val primary = best.url
@@ -1281,6 +1529,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (st.id.startsWith("yt-")) {
             runCatching { YunTingApi.urlsForId(st.id.removePrefix("yt-")).forEach { u -> out.add(u.trim()) } }
         }
+        // 喜马拉雅台（id = xm-{radioId}）：按 ID 取详情实时流，避免按台名误匹配云听同名台
+        if (st.id.startsWith("xm-")) {
+            runCatching { XimalayaApi.urlsForId(st.id.removePrefix("xm-")).forEach { u -> out.add(u.trim()) } }
+        }
         val norm = { s: String ->
             s.replace(Regex("[\\(（\\[【][^\\)）\\]】]*[\\)）\\]】]"), "")
                 .replace(Regex("\\s+"), "").lowercase(Locale.US)
@@ -1410,27 +1662,52 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         messages.tryEmit("已自动切到可用源并调整为默认主源")
     }
 
-    /** 仅替换状态里某一个台的对象（不重建全量目录，避免主线程卡顿） */
+    /** 仅替换状态里某一个台的对象（不重建全量目录，避免主线程卡顿）；索引与 UiState 同锁成对更新 */
     private fun patchStationInState(st: Station) {
-        _ui.update { s ->
-            s.copy(
-                all = s.all.map { if (it.id == st.id) st else it },
-                visible = s.visible.map { if (it.id == st.id) st else it },
-                custom = s.custom.map { if (it.id == st.id) st else it },
-                current = if (s.current?.id == st.id) st else s.current,
-            )
+        synchronized(indexLock) {
+            _ui.update { s ->
+                s.copy(
+                    all = s.all.map { if (it.id == st.id) st else it },
+                    visible = s.visible.map { if (it.id == st.id) st else it },
+                    custom = s.custom.map { if (it.id == st.id) st else it },
+                    current = if (s.current?.id == st.id) st else s.current,
+                )
+            }
+            // id→台 索引单条更新（不再重建 5 万台 Map）；持锁期间 refresh 不会替换 Map
+            (allIndex as? java.util.concurrent.ConcurrentHashMap<String, Station>)?.let { it[st.id] = st }
         }
         if (currentStation?.id == st.id) currentStation = st
     }
 
     data class SpeedRank(val url: String, val ok: Boolean, val ms: Long, val kbps: Int, val bitrate: Int = 0)
 
-    /** 带宽余量倍数：实测吞吐 ÷ 源码率（码率未知按 96kbps 估算）。≥ SAFE_LINK_RATIO 才算“扛得住” */
+    /** 带宽余量倍数：实测吞吐 ÷ 源码率（码率未知按 UNKNOWN_BITRATE_KBPS 估算）。≥ SAFE_LINK_RATIO 才算“扛得住” */
     private fun linkRatio(r: SpeedRank): Float {
         if (!r.ok) return 0f
-        val need = (if (r.bitrate > 0) r.bitrate else 96).coerceAtLeast(1)
+        val need = (if (r.bitrate > 0) r.bitrate else UNKNOWN_BITRATE_KBPS).coerceAtLeast(1)
         return r.kbps.toFloat() / need
     }
+
+    /** 音质排序用码率：未知码率按 UNKNOWN_BITRATE_KBPS 参与排序，不再用 0 把未知源压到末位 */
+    private fun qualityBitrate(r: SpeedRank): Int =
+        if (r.bitrate > 0) r.bitrate else UNKNOWN_BITRATE_KBPS
+
+    /** 带宽充足时的音质优先排序：源码率高 → 余量大 → 吞吐高 → 延迟低 */
+    private fun qualityOrder(list: List<SpeedRank>): List<SpeedRank> =
+        list.sortedWith(
+            compareByDescending<SpeedRank> { qualityBitrate(it) }
+                .thenByDescending { linkRatio(it) }
+                .thenByDescending { it.kbps }
+                .thenBy { it.ms }
+        )
+
+    /** 带宽紧张时的稳定性优先排序：余量倍数高（最扛得住）→ 吞吐高 → 延迟低 */
+    private fun stabilityOrder(list: List<SpeedRank>): List<SpeedRank> =
+        list.sortedWith(
+            compareByDescending<SpeedRank> { linkRatio(it) }
+                .thenByDescending { it.kbps }
+                .thenBy { it.ms }
+        )
 
     /** 选中源的测速摘要（提示文案用） */
     private fun speedNote(r: SpeedRank): String {
@@ -1439,53 +1716,49 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * 并发测速（并发上限 2）：低带宽链路上多个探测同时抢带宽，会把每个源都测得偏低且互相拉平；
-     * 限流后测到的吞吐更接近“单独播这个源时能拿到的带宽”，选源才不会被并发探测误导。
-     * 排序：ok 优先 → 带宽余量高 → 吞吐高 → 延迟低（供备用源顺序使用，缓冲时可优先切到更扛得住的源）。
+     * 并发测速：交互/点播（autoFetch/refetch/首播取流/yt/xm）共用 `probeSem(4)`；后台批量（syncStreams/autoFixDead）用 `syncProbeSem(2)`，
+     * 互不占用许可，避免后台全量同步拖住用户点击后的首播探测；低带宽下也避免多个探测互相抢带宽把吞吐测低。
+     * 取消时显式重抛 CancellationException，不把它当普通探测失败吞掉。
+     * 排序（同时是备用源/候选源的切换顺序，与 pickBest 共用同一策略）：
+     *   达标云听源（音质序：码率高→余量大→吞吐高→延迟低）→ 其它达标源（同音质序）
+     *   → 带宽紧张的可用源（稳定性序：余量倍数高→吞吐高→延迟低）→ 失败源（延迟升序）
      */
-    private suspend fun rankBySpeed(urls: List<String>): List<SpeedRank> = coroutineScope {
-        val sem = Semaphore(2)
-        urls.map { u ->
+    private suspend fun rankBySpeed(urls: List<String>, sync: Boolean = false): List<SpeedRank> = coroutineScope {
+        val sem = if (sync) syncProbeSem else probeSem
+        val all = urls.map { u ->
             async {
-                val r = sem.withPermit { runCatching { LinkProbe.check(u, 5000) }.getOrNull() }
+                val r = sem.withPermit {
+                    try {
+                        LinkProbe.check(u, 5000)
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
                 SpeedRank(u, r?.ok == true, r?.ms ?: 99_999L, r?.kbps ?: 0, r?.bitrate ?: 0)
             }
-        }.awaitAll().sortedWith(
-            compareBy<SpeedRank>(
-                { if (it.ok) 0 else 1 },
-                { -linkRatio(it) },
-                { -it.kbps },
-                { it.ms },
-            )
-        )
+        }.awaitAll()
+        val ok = all.filter { it.ok }
+        val safe = ok.filter { linkRatio(it) >= SAFE_LINK_RATIO }
+        val ytSafe = safe.filter { YunTingApi.isYtUrl(it.url) }
+        val otherSafe = safe.filter { !YunTingApi.isYtUrl(it.url) }
+        val tight = ok.filter { linkRatio(it) < SAFE_LINK_RATIO }
+        qualityOrder(ytSafe) + qualityOrder(otherSafe) + stabilityOrder(tight) + all.filter { !it.ok }.sortedBy { it.ms }
     }
 
     /**
-     * 选主源策略（低带宽优先不缓冲）：
-     *  1) 云听（官方台名/台标/节目单）且带宽余量达标 → 优先云听
-     *  2) 带宽充足（余量 ≥ 1.5）里优先音质：源码率高者优先，同码率选余量更大/吞吐更高
-     *  3) 带宽紧张（没有一个余量达标）→ 选余量最高、最扛得住的源（通常是低码率流），
-     *     避免旧策略只看“谁实测吞吐高”而在弱网选了 128kbps 流、结果实时播放跟不上持续缓冲
+     * 选主源：rankBySpeed 的排序已编码策略，直接取「第一个可用的」即可（全部失败时用第 1 个）。
+     * 策略（低带宽优先不缓冲）：
+     *  1) 带宽达标的云听源优先（同云听子集里按音质序：高码率→余量大→吞吐高→延迟低；修复 yt- 台高带宽反而降音质）
+     *  2) 带宽充足（余量 ≥ 1.5）的其它源按音质序（源码率高者优先）
+     *  3) 带宽紧张（没有余量达标）→ 选余量最高、最扛得住的源（通常低码率流，避免弱网选 128kbps 实时跟不上持续缓冲）
+     * 码率未知的源按 UNKNOWN_BITRATE_KBPS 估算参与排序与余量计算（口径统一，不再把未知当 0 排末位）。
+     * @param ranked 必须且只能是 [rankBySpeed] 返回的已排序结果（排序即策略，本函数不再二次排序）
      */
     private fun pickBest(ranked: List<SpeedRank>): SpeedRank? {
         if (ranked.isEmpty()) return null
-        val usable = ranked.filter { it.ok }
-        if (usable.isEmpty()) return ranked.first()
-        val safe = usable.filter { linkRatio(it) >= SAFE_LINK_RATIO }
-        safe.firstOrNull { YunTingApi.isYtUrl(it.url) }?.let { return it }
-        if (safe.isNotEmpty()) {
-            return safe.sortedWith(
-                compareByDescending<SpeedRank> { it.bitrate }
-                    .thenByDescending { linkRatio(it) }
-                    .thenByDescending { it.kbps }
-                    .thenBy { it.ms }
-            ).first()
-        }
-        return usable.sortedWith(
-            compareByDescending<SpeedRank> { linkRatio(it) }
-                .thenByDescending { it.kbps }
-                .thenBy { it.ms }
-        ).first()
+        return ranked.firstOrNull { it.ok } ?: ranked.first()
     }
 
     private fun hostOf(url: String): String =
@@ -1559,9 +1832,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val idx = candIdx
         bufferWatch?.cancel()
         bufferWatch = viewModelScope.launch {
-            delay(6_000)
+            delay(8_000)
             val c = controller ?: return@launch
-            if (id == null || run != playRun || idx != candIdx) return@launch
+            if (run != playRun || idx != candIdx) return@launch
             if (currentStation?.id != id || c.playbackState != Player.STATE_BUFFERING) return@launch
             if (!c.playWhenReady) return@launch // 用户已暂停：不切源不重连
             val n = (bufferStrikes[id] ?: 0) + 1
@@ -1569,7 +1842,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (n >= 2) {
                 _ui.update { st -> if (st.current?.id == id && id !in st.bufferWarn) st.copy(bufferWarn = st.bufferWarn + id) else st }
             }
-            android.util.Log.e("PlaySrc", "buffering >6s url=" + (cands.getOrNull(candIdx) ?: "").take(90) + " cands=" + cands.size)
+            android.util.Log.e("PlaySrc", "buffering >8s url=" + (cands.getOrNull(candIdx) ?: "").take(90) + " cands=" + cands.size)
             if (cands.size > 1) {
                 tryNextCandidate("缓冲过久")
             } else {
@@ -1688,7 +1961,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun writeBridgeQueue(q: List<Station>) {
-        // 超过 80 条时以当前台为中心环形截取 80 条：保证服务兜底「上一个/下一个」的相邻项仍是队列里的相邻台
+        // 超过 80 条时以当前台为中心环形截取 80 条（前后约 40 步内相邻关系正确；再往外回绕会跨过截断边界）
+        // 另外 RadioBridge 已被注入当前台，通常不会走这个兜底；仅 VM 被销毁时服务用它做相邻切台
         val n = q.size
         val win: List<Station> = if (n <= 80) q else {
             val curIdx = q.indexOfFirst { it.id == currentStation?.id }
@@ -1712,14 +1986,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 把当前播放队列快照写给通知控制台兜底切台用；正在播放全球电台时只保留当前台（下一步由全球队列负责） */
     private fun updateQueue() {
         val cur = currentStation
-        if (cur != null && cur.id.startsWith("g-")) {
+        // 仅「全球页直连台」走单台桥接队列：world=true 且 id 为 g-*（RoamDial 国内台虽 g-rd- 前缀但 world=false，属于普通国内台，
+        // 必须按播放队列/本地队列写桥接，否则通知栏兜底切台只有当前台）
+        if (cur != null && cur.world && cur.id.startsWith("g-")) {
             writeBridgeQueue(listOf(cur))
             return
         }
         // 优先用播放队列（最近点播所在列表）：与页面/方向盘/通知里的「上一个/下一个」顺序一致；否则本地队列
-        val scoped: List<Station> = if (cur != null && navScopeIds.contains(cur.id)) {
-            val byId = _ui.value.all.associateBy { it.id }
-            navScopeIds.mapNotNull { byId[alias(it) ?: it] }
+        val scoped: List<Station> = if (cur != null && navScopeSet.contains(cur.id)) {
+            navScopeIds.mapNotNull { stationInQueue(it) }
         } else emptyList()
         val q = if (scoped.isNotEmpty()) scoped else buildLocalQueue()
         tuneQueue = q
@@ -1759,22 +2034,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun stepStation(dir: Int) {
         val cur = currentStation
         val scope = navScopeIds
-        val curInScope = cur != null && scope.contains(cur.id)
+        val curInScope = cur != null && navScopeSet.contains(cur.id)
+        var scopeExhausted = false
         if (curInScope) {
             val n = scope.size
-            if (n <= 1) return
-            var i = scope.indexOf(cur!!.id)
-            for (step in 1 until n) {
-                i = ((i + dir) % n + n) % n
-                val nextId = scope[i]
-                if (nextId == cur.id) continue
-                val next = station(nextId) ?: continue
-                play(next)
-                return
+            if (n > 1) {
+                var i = scope.indexOf(cur!!.id)
+                for (step in 1 until n) {
+                    i = ((i + dir) % n + n) % n
+                    val nextId = scope[i]
+                    if (nextId == cur.id) continue
+                    val next = stationInQueue(nextId) ?: continue
+                    play(next)
+                    return
+                }
             }
-            return
+            // 队列里没有其它可播台（单元素 / 其它都被隐藏、删除、回收站）→ 继续走本地队列兜底（不再静默无反应）
+            scopeExhausted = true
         }
-        if (cur != null && cur.id.startsWith("g-") && globalQueue.isNotEmpty()) {
+        // 全球页直连台（world=true 且 g-*）：按全球队列循环；RoamDial 国内台 world=false 不在此列
+        if (cur != null && cur.world && cur.id.startsWith("g-") && globalQueue.isNotEmpty()) {
             if (globalQueue.size <= 1) return
             val idx = globalQueue.indexOfFirst { "g-${it.source}-${it.id}" == cur.id }
             if (idx >= 0) {
@@ -1783,14 +2062,29 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 return
             }
         }
-        val q = tuneQueue.ifEmpty { buildLocalQueue() }
+        // 兜底：本地队列（队列耗尽/当前台不在队列）。必须跳过当前台，不能把同一台重播一遍
+        val q = if (scopeExhausted) buildLocalQueue() else tuneQueue.ifEmpty { buildLocalQueue() }
         if (q.isEmpty()) {
             messages.tryEmit("频道簿里还没有可播放的电台")
             return
         }
-        val idx = q.indexOfFirst { it.id == currentStation?.id }
-        val next = if (idx < 0) (if (dir > 0) 0 else q.lastIndex) else (((idx + dir) % q.size) + q.size) % q.size
-        play(q[next])
+        val curId = currentStation?.id
+        if (q.size == 1) {
+            if (q[0].id != curId) play(q[0]) else messages.tryEmit("当前列表没有其它可播放的电台")
+            return
+        }
+        val start = q.indexOfFirst { it.id == curId }
+        if (start < 0) {
+            play(q[if (dir > 0) 0 else q.lastIndex])
+            return
+        }
+        for (step in 1 until q.size) {
+            val cand = q[((start + dir * step) % q.size + q.size) % q.size]
+            if (cand.id != curId) {
+                play(cand)
+                return
+            }
+        }
     }
 
     fun artistOf(st: Station): String {
@@ -2502,12 +2796,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 // ---- 1) 先联网拉最新地址 ----
                 val fetched = fetchMultiSources(st)
                 if (fetched.isNotEmpty()) {
-                    val ranked = rankBySpeed(fetched)
+                    val ranked = rankBySpeed(fetched, sync = true)
                     val best = pickBest(ranked) ?: ranked.first()
-                    okUrl = best.url
-                    // 备用源按测速余量排序（原先是按渠道抓取顺序，弱网下切源会切到同样扛不住的源）
-                    rest = ranked.map { it.url }.filter { it != okUrl }
-                    online++
+                    if (best.ok) {
+                        okUrl = best.url
+                        // 备用源按测速顺序（弱网优先更扛得住的源，正常带宽先高音质备源）
+                        rest = ranked.map { it.url }.filter { it != okUrl }
+                        online++
+                    }
                 }
 
                 // ---- 2) 回退：本地候选 ----
@@ -2521,7 +2817,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     for (u in local) {
                         if (u == st.url && st.edited) continue
-                        val r = runCatching { LinkProbe.check(u, 7000) }.getOrNull()
+                        val r = try {
+                            LinkProbe.check(u, 7000)
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
+                            null
+                        }
                         if (r != null && r.ok) {
                             okUrl = u
                             rest = local.filter { it != u }
@@ -2821,8 +3123,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             val st = GlobalApi.stationOf(gs, urls)
             _ui.update { it.copy(global = it.global.copy(resolvingId = "", playbackHint = "")) }
-            play(st)
-            updateQueue()
+            play(st) // play() 内部已调用 updateQueue()
             if (gs.source == "rd") fetchGlobalNow(gs)
         }
     }
@@ -2941,7 +3242,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val cur = station(st.id) ?: st
                 val urls = runCatching { fetchMultiSources(cur) }.getOrNull().orEmpty()
                 if (urls.isNotEmpty()) {
-                    val ranked = rankBySpeed(urls)
+                    val ranked = rankBySpeed(urls, sync = true)
                     val best = pickBest(ranked) ?: ranked.first()
                     val ordered = ranked.map { it.url }
                     val primary = best.url
@@ -3008,7 +3309,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val ok = store.importJson(text)
         if (ok) {
             refresh()
-            navScopeIds = store.playQueue.map { alias(it) ?: it }.distinct()
+            val restored = store.playQueue.map { alias(it) ?: it }.filter { it.isNotBlank() }.distinct().take(RadioStore.MAX_PLAY_QUEUE)
+            navScopeIds = restored
+            navScopeSet = restored.toHashSet()
+            updateQueue()
         }
         return ok
     }
@@ -3017,8 +3321,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         stopPlayback()
         store.resetAll()
         currentStation = null
+        clearRowMenuHint()
         navScopeIds = emptyList()
-        rowMenuQueueIds = emptyList()
+        navScopeSet = emptySet()
         globalQueue = emptyList()
         globalCurrent = null
         worldLoc = null

@@ -102,6 +102,7 @@ fun tagsOf(st: Station, state: UiState): List<Pair<String, Color>> {
     if (st.id in state.dead) out.add("失效" to Color(0xFFE5484D))
     // 有云听源的台（云听目录来源 / 同名合并为 yt- id）标注「云听」
     if (st.id.startsWith("yt-") || st.src == "yunting") out.add("云听" to Color(0xFF2F8BFF))
+    if (st.id.startsWith("xm-") || st.src == "ximalaya") out.add("喜马拉雅" to Color(0xFFFF7A45))
     if (st.custom) out.add("自定义" to Color(0xFF16A874))
     if (st.edited) out.add("已自定义" to Color(0xFF8E6BFF))
     return out
@@ -175,11 +176,14 @@ private fun LazyListScope.stationItems(
     list: List<Station>,
     onMore: (Station) -> Unit,
     onPlay: ((Station) -> Unit)? = null,
+    queueList: List<Station>? = null,
 ) {
     // 点击行：播放队列 = 当前页面列表（像音乐软件：点哪个列表里的台，上下台就在那个列表内循环）
-    val play: (Station) -> Unit = onPlay ?: { st -> vm.play(st, list) }
+    // queueList：显示分页时（如中国页只显示前 120 台）队列仍取完整筛选结果
+    val ql = queueList ?: list
+    val play: (Station) -> Unit = onPlay ?: { st -> vm.play(st, ql) }
     // 「更多」菜单：记下该行所在列表，菜单里「立即播放」据此确定播放队列
-    val more: (Station) -> Unit = { st -> vm.noteRowMenuList(list); onMore(st) }
+    val more: (Station) -> Unit = { st -> vm.noteRowMenuList(st, ql); onMore(st) }
     if (theme.isGlass || theme.isHalo) {
         val chunks = list.chunked(12)
         itemsIndexed(chunks, key = { ci, chunk -> "c-" + (chunk.firstOrNull()?.id ?: ci) }) { ci, chunk ->
@@ -386,7 +390,7 @@ fun HomePage(
                 HomeHeader(theme, state, vm, onOpenSearch, onLocate)
                 if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
                 Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
-                HeroPlayer(theme, state, vm, onMore, onEditFreq, onOpenLines = onOpenLines)
+                HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines)
             }
         }
         if (!theme.isInk) {
@@ -494,6 +498,7 @@ fun AllPage(
     hasMore: Boolean,
     onShowMore: () -> Unit,
     onMore: (Station) -> Unit,
+    queueList: List<Station> = list,
     modifier: Modifier = Modifier,
 ) {
     val cities = remember(state.provs, provFilter) {
@@ -560,7 +565,7 @@ fun AllPage(
         if (list.isEmpty()) {
             item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "没有找到电台", "换个关键词或筛选条件试试。") } }
         } else {
-            stationItems(theme, state, vm, list, onMore)
+            stationItems(theme, state, vm, list, onMore, queueList = queueList)
         }
         if (hasMore) {
             // 骨架屏：滑动到这里时下一批已在加载，占位行避免白屏跳动

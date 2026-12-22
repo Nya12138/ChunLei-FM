@@ -10,6 +10,11 @@ import org.json.JSONObject
  */
 class RadioStore(context: Context) {
 
+    companion object {
+        /** 播放队列持久化上限（RadioViewModel 环形窗口与 store 载入共用，防超大列表撑爆状态 JSON） */
+        const val MAX_PLAY_QUEUE = 4000
+    }
+
     private val prefs = context.applicationContext.getSharedPreferences("radio_state", Context.MODE_PRIVATE)
 
     val favs = ArrayList<String>()
@@ -70,7 +75,7 @@ class RadioStore(context: Context) {
             if (r != null) for (i in 0 until r.length()) recent.add(r.getString(i))
 
             val pq = o.optJSONArray("playQueue")
-            if (pq != null) for (i in 0 until pq.length()) {
+            if (pq != null) for (i in 0 until minOf(pq.length(), MAX_PLAY_QUEUE)) {
                 val id = pq.optString(i)
                 if (id.isNotBlank()) playQueue.add(id)
             }

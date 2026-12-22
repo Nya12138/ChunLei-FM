@@ -104,7 +104,12 @@ object RadioBridge {
         val queue = loadQueue(context)
         if (queue.isEmpty()) return
         val idx = queue.indexOfFirst { it.id == cur.mediaId }
-        val next = queue[((idx + dir) % queue.size + queue.size) % queue.size]
+        // idx<0（当前台不在兜底队列，如全球台/队列映射为空）：下一个取队首、上一个取队尾，避免负数取模错位
+        val next = when {
+            idx >= 0 -> queue[((idx + dir) % queue.size + queue.size) % queue.size]
+            dir > 0 -> queue.first()
+            else -> queue.last()
+        }
         if (next.id == cur.mediaId || next.url.isBlank()) return
         val theme = cur.mediaMetadata.extras?.getString("theme") ?: "ink"
         val meta = MediaMetadata.Builder()

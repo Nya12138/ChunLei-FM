@@ -10,7 +10,6 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
-import androidx.media3.common.ParserException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -18,7 +17,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.google.common.collect.ImmutableList
 import androidx.media3.session.MediaNotification
 import androidx.media3.session.CommandButton
@@ -62,15 +60,14 @@ class PlaybackService : MediaSessionService() {
             .setUserAgent("ChunleiRadio/1.0 (Android)")
 
         // 直播电台缓冲策略（参考 ExoPlayer DefaultLoadControl 语义 + VLC 网络缓存/mpv 预读/ffplay 预缓冲思路）：
-        //  起播/重缓冲阈值低（2s / 5s）→ 快速出声、恢复后等 5s 缓冲再继续，弱网下多攒一点余量避免刚恢复又断
-        //  常态预存 15s、最大 120s（HLS 直播短窗口也能持续提前拉分片，带宽抖动时靠这段余量顶住）
-        //  prioritizeTimeOverSizeThresholds：以时长为先，不会因字节上限提前停止预存
+        //  起播/重缓冲阈值低（2s / 4s）→ 快速出声、恢复快；常态预存 15s、最大 120s（HLS 直播短窗口也能持续提前拉分片，
+        //  带宽抖动时靠这段余量顶住）；prioritizeTimeOverSizeThresholds 以时长为先，不会因字节上限提前停止预存
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,
                 /* maxBufferMs = */ 120_000,
                 /* bufferForPlaybackMs = */ 2_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(0, false)
@@ -83,10 +80,13 @@ class PlaybackService : MediaSessionService() {
 
         // 音频旁路：解码后的 PCM 用于实时频谱（只读不改声音），供 UI 波形/均衡条/电台卡片读取
         val renderersFactory = TapRenderersFactory(this, AudioTapProcessor())
-        // 快速失败切换：直播流出错时 ExoPlayer 默认要重试 6 次（退避 0/1/2/3/4/5s）才报错，
-        // 弱网/限速源卡住会拖十几秒；这里最多立即重试 1 次，再失败立刻交给 VM 切下一候选源
+        // 快速切源：DefaultLoadErrorHandlingPolicy(1) 把「允许失败次数」统一降到 1
+        // （默认 progressive 直播流为 6 次、其它类型/HLS 为 3 次）：首次失败默认延迟 0ms 重试 1 次，
+        // errorCount>1 即尽快抛给上层 → VM.tryNextCandidate 切下一候选源；默认致命分类保留
+        // （ParserException/FileNotFoundException/明文禁止/UnexpectedLoaderError/position 越界不重试；
+        //  注意 HTTP 404 属于 InvalidResponseCodeException 仍会先 0ms 重试一次再抛错，默认退避表在(1)下通常只用到首次 0ms）
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
-            .setLoadErrorHandlingPolicy(FastFailoverPolicy())
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(1))
         val p = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -474,20 +474,4 @@ private class OngoingNotificationProvider(
 
     override fun handleCustomCommand(mediaSession: MediaSession, action: String, extras: Bundle): Boolean =
         base.handleCustomCommand(mediaSession, action, extras)
-}
-
-/**
- * 弱网快速切源策略（配合 VM 的候选源机制）：
- *  - DefaultLoadErrorHandlingPolicy 默认对直播 progressive 流允许失败 6 次才抛错，退避 0/1/2/3/4/5s，
- *    弱网/限速源卡住要十几秒才把错误交到上层，期间界面一直显示缓冲；
- *  - 这里改成最多立即重试 1 次（延迟 0ms），再失败立刻抛出 onPlayerError → VM.tryNextCandidate 切下一候选源；
- *  - 解析类错误（ParserException/FileNotFoundException）重试无意义，直接放弃。
- */
-@OptIn(UnstableApi::class)
-private class FastFailoverPolicy : DefaultLoadErrorHandlingPolicy(1) {
-    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-        val e = loadErrorInfo.exception
-        if (e is ParserException || e is java.io.FileNotFoundException) return C.TIME_UNSET
-        return 0L
-    }
 }

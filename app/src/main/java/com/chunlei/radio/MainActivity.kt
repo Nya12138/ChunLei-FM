@@ -350,9 +350,12 @@ fun AppRoot(vm: RadioViewModel) {
         }
     }
 
-    // 返回键：先关弹层，再回「本地」标签
+    // 返回键：先关弹层（同时清行菜单候选队列），再回「本地」标签
     BackHandler(enabled = sheet != null || tab != "local") {
-        if (sheet != null) sheet = null else tab = "local"
+        if (sheet != null) {
+            vm.clearRowMenuHint()
+            sheet = null
+        } else tab = "local"
     }
 
     // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
@@ -418,6 +421,7 @@ fun AppRoot(vm: RadioViewModel) {
                             hasMore = allFiltered.size > shownAll.size,
                             onShowMore = { limit += 240 },
                             onMore = { sheet = Sheet.Action(it) },
+                            queueList = allFiltered,
                             modifier = Modifier.fillMaxSize(),
                         )
                         "global" -> GlobalPage(
@@ -470,7 +474,7 @@ fun AppRoot(vm: RadioViewModel) {
         if (sheet != null) {
             Box(
                 Modifier.matchParentSize().background(theme.sheetScrim)
-                    .pointerInput(Unit) { detectTapGestures { sheet = null } }
+                    .pointerInput(Unit) { detectTapGestures { vm.clearRowMenuHint(); sheet = null } }
             )
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().navigationBarsPadding().statusBarsPadding()
@@ -479,15 +483,15 @@ fun AppRoot(vm: RadioViewModel) {
                 when (val s = sheet) {
                     is Sheet.Action -> ActionSheet(
                         theme, vm, state, s.st,
-                        onDismiss = { sheet = null },
-                        onEdit = { sheet = Sheet.Editor(it) },
-                        onPreset = { sheet = Sheet.Preset(it) },
-                        onEditFreq = { sheet = Sheet.Freq(it) },
+                        onDismiss = { vm.clearRowMenuHint(); sheet = null },
+                        onEdit = { vm.clearRowMenuHint(); sheet = Sheet.Editor(it) },
+                        onPreset = { vm.clearRowMenuHint(); sheet = Sheet.Preset(it) },
+                        onEditFreq = { vm.clearRowMenuHint(); sheet = Sheet.Freq(it) },
                         onToast = { toast = it },
                         onCopy = { clipboard.setText(AnnotatedString(it)) },
-                        onLines = { sheet = Sheet.Lines(it) },
-                        onIcon = { sheet = Sheet.Icon(it) },
-                        onEpg = { sheet = Sheet.Epg(it) },
+                        onLines = { vm.clearRowMenuHint(); sheet = Sheet.Lines(it) },
+                        onIcon = { vm.clearRowMenuHint(); sheet = Sheet.Icon(it) },
+                        onEpg = { vm.clearRowMenuHint(); sheet = Sheet.Epg(it) },
                     )
                     is Sheet.Editor -> EditorSheet(theme, vm, state, s.target, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Preset -> PresetSheet(theme, vm, state, s.st, onDismiss = { sheet = null })
