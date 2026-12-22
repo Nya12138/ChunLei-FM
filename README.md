@@ -4,8 +4,8 @@
 
 ## 下载
 
-- **最新版本**：[v1.22.2 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
-- **直链 APK**：[ChunLei-radio-1.22.2.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.22.2/ChunLei-radio-1.22.2.apk)（约 2.9 MB · minSdk 24 / Android 7.0+）
+- **最新版本**：[v1.22.3 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
+- **直链 APK**：[ChunLei-radio-1.22.3.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.22.3/ChunLei-radio-1.22.3.apk)（约 2.9 MB · minSdk 24 / Android 7.0+）
 - 历史版本与版本说明见 [Releases](https://github.com/Nya12138/ChunLei-FM/releases)，完整变更记录见 [更新日志.md](更新日志.md)
 
 - **国内在线目录**：云听签名网关（32 省并发抓取去重 1228 台，含地市台）+ radio.m3u 699 台首屏保底 + 喜马拉雅直播 516 台；三源 24h 磁盘缓存，过期自动重拉，失败回退缓存不影响收藏台；云听/喜马拉雅台标与节目单随取随显
