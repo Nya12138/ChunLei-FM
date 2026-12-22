@@ -87,34 +87,42 @@ object CcshIptv {
         return hit?.let { table[it] }.orEmpty().distinct()
     }
 
-    suspend fun load(): Map<String, List<String>> {
+    suspend fun load(): Map<String, List<String>> = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
         val c = cache
-        if (c.isNotEmpty() && now - at < TTL) return c
+        if (c.isNotEmpty() && now - at < TTL) return@withContext c
         val f = file()
         if (c.isEmpty() && f != null && f.exists() && now - f.lastModified() < TTL) {
             val parsed = runCatching { parse(f.readText()) }.getOrNull()
             if (!parsed.isNullOrEmpty()) {
                 cache = parsed
                 at = now
-                return parsed
+                return@withContext parsed
             }
         }
-        val text = withContext(Dispatchers.IO) {
-            for (u in MIRRORS) {
-                val t = runCatching { fetch(u) }.getOrNull()
-                if (!t.isNullOrBlank() && t.contains("#EXTM3U") && t.contains("#EXTINF")) return@withContext t
+        var text = ""
+        for (u in MIRRORS) {
+            val t = runCatching { fetch(u) }.getOrNull()
+            if (!t.isNullOrBlank() && t.contains("#EXTM3U") && t.contains("#EXTINF")) {
+                text = t
+                break
             }
-            runCatching { f?.readText() }.getOrNull() ?: ""
         }
-        if (text.isBlank()) return cache
+        if (text.isBlank()) text = runCatching { f?.readText() }.getOrNull() ?: ""
+        if (text.isBlank()) return@withContext cache
         val parsed = runCatching { parse(text) }.getOrDefault(emptyMap())
         if (parsed.isNotEmpty()) {
             cache = parsed
             at = now
-            withContext(Dispatchers.IO) { runCatching { f?.writeText(text) } }
+            runCatching {
+                if (f != null) {
+                    val tmp = File(f.path + ".tmp")
+                    tmp.writeText(text)
+                    if (!tmp.renameTo(f)) { f.writeText(text); tmp.delete() }
+                }
+            }
         }
-        return cache
+        cache
     }
 
     private fun parse(text: String): Map<String, List<String>> {

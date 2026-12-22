@@ -345,16 +345,20 @@ private class NudgePlayer(player: Player) : ForwardingPlayer(player) {
         return if (s == Player.STATE_BUFFERING || s == Player.STATE_IDLE || s == Player.STATE_ENDED) s else Player.STATE_READY
     }
 
-    fun startNudge(ms: Long) {
-        if (cancelled || fakePaused) return
-        if (!super.isPlaying()) return
+    private fun onMain(block: () -> Unit) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) block() else mainHandler.post(block)
+    }
+
+    fun startNudge(ms: Long) = onMain {
+        if (cancelled || fakePaused) return@onMain
+        if (!super.isPlaying()) return@onMain
         fakePaused = true
         emitState()
         mainHandler.removeCallbacks(restoreRunnable)
         mainHandler.postDelayed(restoreRunnable, ms)
     }
 
-    fun cancelNudge() {
+    fun cancelNudge() = onMain {
         mainHandler.removeCallbacks(restoreRunnable)
         if (fakePaused && !cancelled) {
             fakePaused = false
@@ -362,9 +366,9 @@ private class NudgePlayer(player: Player) : ForwardingPlayer(player) {
         }
     }
 
-    fun dispose() {
-        cancelled = true
+    fun dispose() = onMain {
         cancelNudge()
+        cancelled = true
         mainHandler.removeCallbacksAndMessages(null)
     }
 
@@ -372,8 +376,17 @@ private class NudgePlayer(player: Player) : ForwardingPlayer(player) {
         val state = getPlaybackState()
         val playing = isPlaying()
         val pwr = getPlayWhenReady()
+        // MediaSession 依赖 onEvents(Player, Events) 同步会话状态；只调单项回调在 Media3 会话链路里可能被忽略
+        val events = Player.Events(
+            androidx.media3.common.FlagSet.Builder()
+                .add(Player.EVENT_PLAYBACK_STATE_CHANGED)
+                .add(Player.EVENT_PLAY_WHEN_READY_CHANGED)
+                .add(Player.EVENT_IS_PLAYING_CHANGED)
+                .build()
+        )
         for (l in singleListeners.toList()) {
             runCatching {
+                l.onEvents(this, events)
                 l.onPlaybackStateChanged(state)
                 l.onIsPlayingChanged(playing)
                 l.onPlayWhenReadyChanged(pwr, Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST)

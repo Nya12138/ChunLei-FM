@@ -207,6 +207,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     /** 网络恢复/切换时：立即结笟延时重试（不再等 2~10s 退避），仍在缓冲/无状态则重新准备 */
     private fun onNetworkBack() {
+        // ConnectivityManager 回调在后台线程：涉及 controller/cands/缓冲状态的操作统一投到主线程
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            mainHandler.post { runCatching { onNetworkBack() } }
+            return
+        }
         val c = controller ?: return
         if (currentStation == null || _ui.value.playback == Playback.PAUSED) return
         if (retryJob?.isActive == true) {
@@ -248,6 +253,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
 
+        // 云听目录（699 台）后台加载，不阻塞首屏；拿到后合并到目录并刷新
+        viewModelScope.launch(Dispatchers.Default) {
+            val yt = runCatching { YunTingApi.entries() }.getOrDefault(emptyList())
+            if (yt.isNotEmpty()) {
+                ytStations = runCatching { buildYtStations(yt) }.getOrDefault(emptyList())
+                withContext(Dispatchers.Main) { runCatching { refresh() } }
+            }
+        }
+
         // 重活（读 5MB 目录清单 / 建 5 万台列表）放后台线程，首帧立即显示，实现秒开
         viewModelScope.launch(Dispatchers.Default) {
             // 三份资源互不依赖，并行解析（省 ~400ms 就绪延迟）
@@ -255,9 +269,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val jCn = async { CnGeo.init(application, db.provinces) }
             val jCat = async { GlobalCatalog.loadCache(application) }
             val jIcon = async { runCatching { LauncherIcons.sync(app, store.theme) } }
-            val jYt = async { runCatching { YunTingApi.entries() }.getOrDefault(emptyList()) }
             jWorld.await(); jCn.await(); jCat.await(); jIcon.await()
-            ytStations = runCatching { buildYtStations(jYt.await()) }.getOrDefault(emptyList())
             val provIds = db.provinces.map { it.id }.toSet()
             worldLoc = worldGeo.fromGeo(store.geo, provIds)
             StreamStore.load(application)
@@ -698,9 +710,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var lastFailedUrl: String? = null
+    private var lastFailedStation: String? = null
 
     private fun tryNextCandidate(reason: String) {
-        if (candIdx in cands.indices) lastFailedUrl = cands[candIdx]
+        if (candIdx in cands.indices) {
+            lastFailedUrl = cands[candIdx]
+            lastFailedStation = currentStation?.id
+        }
         android.util.Log.e("PlaySrc", "tryNext reason=" + reason + " from=" + (cands.getOrNull(candIdx) ?: "").take(90))
         val next = candIdx + 1
         if (next < cands.size) {
@@ -730,8 +746,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         retryJob = viewModelScope.launch {
             delay(waitMs)
             if (run != playRun) return@launch
-            // 用户已暂停 / 停止（playWhenReady=false）则不再重试
-            if (c.playWhenReady == false) return@launch
+            // 用户已暂停 / 停止（playWhenReady=false）则不再重试，并把 UI 从“重试中”恢复为已暂停
+            if (c.playWhenReady == false) {
+                _ui.update { if (it.playback == Playback.LOADING) it.copy(playback = Playback.PAUSED, playbackNote = "") else it }
+                return@launch
+            }
             candIdx = (candIdx + 1) % cands.size
             playCandidate(candIdx)
         }
@@ -771,6 +790,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 选台并播放 */
     /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
+        lastFailedUrl = null
+        lastFailedStation = null
         // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
         val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L && !st.id.startsWith("yt-")
         // 最近播放记录
@@ -798,12 +819,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (st.id.startsWith("yt-")) {
             _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取云听流…") }
             viewModelScope.launch {
+                val token = ++candToken
                 val ys = runCatching { YunTingApi.urlsForId(st.id.removePrefix("yt-")) }.getOrDefault(emptyList())
-                if (currentStation?.id != st.id) return@launch
+                if (token != candToken || currentStation?.id != st.id) return@launch
+                if (_ui.value.playback == Playback.PAUSED) return@launch // 期间用户暂停：不要自动续播
                 android.util.Log.e("PlaySrc", "yt stream for " + st.name + " -> " + ys.joinToString(" | ") { it.take(70) })
                 if (ys.isNotEmpty()) {
                     val ranked = rankBySpeed(ys)
                     val ordered = ranked.map { it.first }
+                    if (token != candToken || currentStation?.id != st.id) return@launch
+                    if (_ui.value.playback == Playback.PAUSED) return@launch
                     cands = (ordered + st.candidates + (StreamStore.get(application, "cn:" + st.id)?.let { listOf(it.url) + it.alts } ?: emptyList()))
                         .filter { it.startsWith("http") }.distinct().take(16)
                     candIdx = 0
@@ -824,7 +849,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val key = "cn:" + st.id
             val cached = StreamStore.get(application, key)
             if (cached != null) {
-                val list = (listOf(cached.url) + cached.alts + st.candidates).distinct()
+                val list = (st.candidates + listOf(cached.url) + cached.alts).distinct()
                     .filter { it.startsWith("http") }.take(16)
                 cands = list.ifEmpty { st.candidates }
             } else {
@@ -899,6 +924,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private var candToken = 0
+
     private fun playCandidate(i: Int) {
         val c = controller ?: return
         val st = currentStation ?: return
@@ -906,6 +933,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "线路均不可用") }
             return
         }
+        val token = ++candToken
         candIdx = i
         _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i") }
         val url = cands[i]
@@ -918,7 +946,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { StationIcon.load(st.name, st.prov, st.id) }
                 }
             }
-            if (currentStation?.id != st.id || candIdx != i) return@launch
+            if (token != candToken || currentStation?.id != st.id || candIdx != i) return@launch
+            if (_ui.value.playback == Playback.PAUSED) return@launch // 期间用户暂停：不要自动续播
             val cc = controller ?: return@launch
             val meta = buildMeta(st)
             android.util.Log.e("PlaySrc", "play cand=" + i + "/" + cands.size + " mime=" + mime + " url=" + url.take(110))
@@ -1193,15 +1222,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun demoteFailedSourceOnReady() {
         val failed = lastFailedUrl ?: return
         val curUrl = cands.getOrNull(candIdx) ?: return
-        if (curUrl == failed) return
-        lastFailedUrl = null
         val st = currentStation ?: return
+        if (lastFailedStation != st.id || curUrl == failed) {
+            lastFailedUrl = null
+            lastFailedStation = null
+            return
+        }
+        lastFailedUrl = null
+        lastFailedStation = null
         val target = station(st.id) ?: st
-        val all = (listOf(curUrl) + target.candidates.filter { it != curUrl } + listOf(failed))
-            .filter { it.startsWith("http://") || it.startsWith("https://") }.distinct()
-        val primary = curUrl
-        val alts = all.filter { it != primary }.take(16)
-        writeStationSources(target, primary, alts, manual = false)
+        // 把失败源从候选列表里排除后再追加到末尾（确保真的降级，而不只是 distinct 保留原位）
+        val others = target.candidates.filter { it != curUrl && it != failed }
+        val alts = (others + failed).filter { it != curUrl && it.startsWith("http") }.distinct().take(16)
+        writeStationSources(target, curUrl, alts, manual = false)
         refresh()
         messages.tryEmit("已自动切到可用源并调整为默认主源")
     }
@@ -1285,25 +1318,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun watchBuffering() {
         val id = currentStation?.id ?: return
+        val run = playRun
+        val idx = candIdx
         bufferWatch?.cancel()
         bufferWatch = viewModelScope.launch {
             delay(6_000)
             val c = controller ?: return@launch
-            if (currentStation?.id == id && c.playbackState == Player.STATE_BUFFERING) {
-                val n = (bufferStrikes[id] ?: 0) + 1
-                bufferStrikes[id] = n
-                if (n >= 2) {
-                    _ui.update { st -> if (st.current?.id == id && id !in st.bufferWarn) st.copy(bufferWarn = st.bufferWarn + id) else st }
-                }
-                // 持续卡顿 > 6s：多源→自动切下一候选；单源→重新准备当前源重连
-                android.util.Log.e("PlaySrc", "buffering >6s url=" + (cands.getOrNull(candIdx) ?: "").take(90) + " cands=" + cands.size)
-                if (cands.size > 1) {
-                    tryNextCandidate("缓冲过久")
-                } else if (c.playWhenReady) {
-                    runCatching { c.prepare() }
-                    armWatchdog(playRun)
-                    watchBuffering()
-                }
+            if (id == null || run != playRun || idx != candIdx) return@launch
+            if (currentStation?.id != id || c.playbackState != Player.STATE_BUFFERING) return@launch
+            if (!c.playWhenReady) return@launch // 用户已暂停：不切源不重连
+            val n = (bufferStrikes[id] ?: 0) + 1
+            bufferStrikes[id] = n
+            if (n >= 2) {
+                _ui.update { st -> if (st.current?.id == id && id !in st.bufferWarn) st.copy(bufferWarn = st.bufferWarn + id) else st }
+            }
+            android.util.Log.e("PlaySrc", "buffering >6s url=" + (cands.getOrNull(candIdx) ?: "").take(90) + " cands=" + cands.size)
+            if (cands.size > 1) {
+                tryNextCandidate("缓冲过久")
+            } else {
+                // 单源：走退避重试（做暂停保护，不无限轮询）
+                scheduleRetry("缓冲过久")
             }
         }
     }
@@ -1537,6 +1571,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 // 暂停时同时停掉断网重试，避免“已暂停却还在后台重连”
                 resetRetry()
                 watchdog?.cancel()
+                bufferWatch?.cancel()
                 cancelNudge()
                 c?.pause()
                 _ui.update { it.copy(playback = Playback.PAUSED) }

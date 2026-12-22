@@ -40,8 +40,10 @@ object LinkProbe {
     private fun readText(ins: java.io.InputStream, max: Int): String {
         val buf = ByteArray(max)
         var total = 0
-        // 最多读两轮，避免流式音频无限阻塞
-        while (total < max) {
+        var rounds = 0
+        // 最多读几轮（防止流式音频无限阻塞）
+        while (total < max && rounds < 16) {
+            rounds++
             val n = runCatching { ins.read(buf, total, max - total) }.getOrDefault(-1)
             if (n <= 0) break
             total += n
@@ -53,9 +55,16 @@ object LinkProbe {
 
     private fun resolve(base: String, rel: String): String {
         if (rel.startsWith("http://") || rel.startsWith("https://")) return rel
+        if (rel.startsWith("/")) {
+            // 根相对路径：/live/x.m3u8 → 协议+主机 + 路径
+            return runCatching {
+                val u = java.net.URL(base)
+                u.protocol + "://" + u.authority + rel
+            }.getOrDefault(rel)
+        }
         val i = base.lastIndexOf('/')
         val prefix = if (i >= 0) base.substring(0, i + 1) else ""
-        return prefix + rel.removePrefix("/")
+        return prefix + rel
     }
 
     private fun firstUri(playlist: String, base: String, wantVariant: Boolean): String? {
