@@ -133,6 +133,8 @@ data class UiState(
     val global: GlobalState = GlobalState(),
     /** 缓冲较多、建议更换主源的电台 id 集合 */
     val bufferWarn: Set<String> = emptySet(),
+    /** 当前播出的节目名（云听节目单；查不到为空） */
+    val nowProgram: String = "",
     /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
@@ -167,6 +169,31 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var currentStation: Station? = null
     private var tuneQueue: List<Station> = emptyList()
     private var watchdog: Job? = null
+    private var epgJob: Job? = null
+    private var epgStationId: String = ""
+
+    /** 当前节目（云听节目单）轮询：每 60s 更新一次 nowProgram，换台自动重启 */
+    private fun refreshNowProgram(st: Station, force: Boolean = false) {
+        if (!force && epgJob?.isActive == true && epgStationId == st.id) return
+        epgJob?.cancel()
+        epgStationId = st.id
+        if (_ui.value.nowProgram.isNotEmpty()) _ui.update { it.copy(nowProgram = "") }
+        epgJob = viewModelScope.launch {
+            val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            while (isActive) {
+                if (currentStation?.id != st.id) return@launch
+                val days = runCatching { YunTingApi.epgFor(st.name, st.id, dayFmt.format(java.util.Date())) }.getOrDefault(emptyList())
+                val cal = java.util.Calendar.getInstance()
+                val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+                val cur = days.firstOrNull()?.programs?.firstOrNull { mins >= it.startMin && mins < it.endMin }
+                val newName = cur?.name ?: ""
+                if (currentStation?.id == st.id) {
+                    _ui.update { if (it.nowProgram == newName) it else it.copy(nowProgram = newName) }
+                }
+                delay(60_000)
+            }
+        }
+    }
     private var retryJob: Job? = null
     private var retryCount = 0
     private var fetchRetryJob: Job? = null
@@ -651,6 +678,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 Player.STATE_READY -> {
                     android.util.Log.e("PlaySrc", "state=READY url=" + (cands.getOrNull(candIdx) ?: "").take(90))
+                    currentStation?.let { runCatching { refreshNowProgram(it) } }
                     watchdog?.cancel()
                     bufferWatch?.cancel()
                     resetRetry()
@@ -815,6 +843,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         currentStation = st
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
+        refreshNowProgram(st, force = true)
         PlaybackService.refreshFavButton()
         val c = controller
         if (c == null) {
@@ -1594,9 +1623,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         candToken++
         watchdog?.cancel()
         bufferWatch?.cancel()
+        epgJob?.cancel()
+        epgStationId = ""
         resetRetry()
         runCatching { controller?.stop() }
-        _ui.update { it.copy(playback = Playback.IDLE, playbackNote = "") }
+        _ui.update { it.copy(playback = Playback.IDLE, playbackNote = "", nowProgram = "") }
     }
 
     // ============================================================ 音量 / 睡眠定时
@@ -2763,6 +2794,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        epgJob?.cancel()
         if (netRegistered) {
             runCatching {
                 val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

@@ -73,7 +73,8 @@ fun HeroPlayer(
     val freq = StationFmt.freqText(st)
     val hasFreq = freq.isNotEmpty()
     val name = st?.name ?: "未选台"
-    val sub = st?.let { StationFmt.subtitle(it, vm.provName(it.prov)) } ?: "从下方挑一个电台，开始收听"
+    val subBase = st?.let { StationFmt.subtitle(it, vm.provName(it.prov)) } ?: "从下方挑一个电台，开始收听"
+    val sub = if (state.nowProgram.isNotBlank()) "$subBase · 当前节目：${state.nowProgram}" else subBase
     val onToggle: () -> Unit = { vm.togglePower() }
     val onPrev: () -> Unit = { vm.stepStation(-1) }
     val onNext: () -> Unit = { vm.stepStation(1) }

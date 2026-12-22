@@ -347,6 +347,14 @@ private fun CarHomePage(
                     } ?: "从右侧选一个电台开始收听",
                     color = theme.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
+                if (state.nowProgram.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "当前节目：${state.nowProgram}",
+                        color = theme.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Spacer(Modifier.height(16.dp))
                 // 大频谱：与手机端 LiveWave 同款（横向渐变 + 居中对称），幅度取 2/3
                 CarSpectrum(
