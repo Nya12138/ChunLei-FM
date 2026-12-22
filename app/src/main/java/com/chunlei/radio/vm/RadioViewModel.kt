@@ -81,6 +81,9 @@ enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
 /** 播放队列持久化上限（防止「全部」页超大列表把本地状态 JSON 撑爆；超出部分仅本次运行内有效） */
 private const val MAX_PLAY_QUEUE_PERSIST = 4000
 
+/** 带宽余量阈值：实测吞吐 ≥ 源码率 × 1.5 视为“带宽充足”，抗波动余量才够（避免选上刚好贴线的源） */
+private const val SAFE_LINK_RATIO = 1.5f
+
 data class ScanState(
     val running: Boolean = false,
     val done: Int = 0,
@@ -1001,10 +1004,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 android.util.Log.e("PlaySrc", "yt stream for " + st.name + " -> " + ys.joinToString(" | ") { it.take(70) })
                 if (ys.isNotEmpty()) {
                     val ranked = rankBySpeed(ys)
-                    val ordered = ranked.map { it.url }
+                    val best = pickBest(ranked) ?: ranked.first()
+                    val primary = best.url
+                    val rest = ranked.map { it.url }.filter { it != primary }
                     if (token != candToken || currentStation?.id != st.id) return@launch
                     if (_ui.value.playback == Playback.PAUSED) return@launch
-                    cands = (ordered + st.candidates + (StreamStore.get(application, "cn:" + st.id)?.let { listOf(it.url) + it.alts } ?: emptyList()))
+                    cands = ((listOf(primary) + rest) + st.candidates + (StreamStore.get(application, "cn:" + st.id)?.let { listOf(it.url) + it.alts } ?: emptyList()))
                         .filter { it.startsWith("http") }.distinct().take(16)
                     candIdx = 0
                     playRun++
@@ -1078,7 +1083,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             writeStationSources(cur, primary, alts, manual = false, syncAt = nowTs, syncFrom = "自动测速")
             patchStationInState(cur.copy(url = primary, alts = alts, edited = false, syncAt = nowTs))
             fetchRetryCount = 0
-            cands = ordered
+            // 主源放第一位：旧代码直接播 ordered[0]（按测速排序的第一条），可能与 pickBest 选出的主源不一致（如云听优先/音质优先）
+            cands = (listOf(primary) + alts).distinct().take(16)
             candIdx = 0
             playCandidate(0)
         }
@@ -1417,41 +1423,69 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (currentStation?.id == st.id) currentStation = st
     }
 
-    data class SpeedRank(val url: String, val ok: Boolean, val ms: Long, val kbps: Int)
+    data class SpeedRank(val url: String, val ok: Boolean, val ms: Long, val kbps: Int, val bitrate: Int = 0)
+
+    /** 带宽余量倍数：实测吞吐 ÷ 源码率（码率未知按 96kbps 估算）。≥ SAFE_LINK_RATIO 才算“扛得住” */
+    private fun linkRatio(r: SpeedRank): Float {
+        if (!r.ok) return 0f
+        val need = (if (r.bitrate > 0) r.bitrate else 96).coerceAtLeast(1)
+        return r.kbps.toFloat() / need
+    }
+
+    /** 选中源的测速摘要（提示文案用） */
+    private fun speedNote(r: SpeedRank): String {
+        val br = if (r.bitrate > 0) "/${r.bitrate}kbps码率" else ""
+        return "${r.ms}ms/${r.kbps}kbps$br @${hostOf(r.url)}"
+    }
 
     /**
-     * 并发测速：ok 优先 → 带宽充足（≥64kbps）优先 → 延迟升序 → kbps 降序。
-     * 不再只看首字节延迟：蜴蜓等被限速到实时（首包快但带宽没余量）的源会排后。
+     * 并发测速（并发上限 2）：低带宽链路上多个探测同时抢带宽，会把每个源都测得偏低且互相拉平；
+     * 限流后测到的吞吐更接近“单独播这个源时能拿到的带宽”，选源才不会被并发探测误导。
+     * 排序：ok 优先 → 带宽余量高 → 吞吐高 → 延迟低（供备用源顺序使用，缓冲时可优先切到更扛得住的源）。
      */
     private suspend fun rankBySpeed(urls: List<String>): List<SpeedRank> = coroutineScope {
+        val sem = Semaphore(2)
         urls.map { u ->
             async {
-                val r = runCatching { LinkProbe.check(u, 5000) }.getOrNull()
-                SpeedRank(u, r?.ok == true, r?.ms ?: 99_999L, r?.kbps ?: 0)
+                val r = sem.withPermit { runCatching { LinkProbe.check(u, 5000) }.getOrNull() }
+                SpeedRank(u, r?.ok == true, r?.ms ?: 99_999L, r?.kbps ?: 0, r?.bitrate ?: 0)
             }
         }.awaitAll().sortedWith(
             compareBy<SpeedRank>(
                 { if (it.ok) 0 else 1 },
-                { if (it.ok && it.kbps >= 64) 0 else 1 },
-                { -it.kbps }, // 带宽余量优先（比首包延迟更重要，防限速源中途缓冲）
+                { -linkRatio(it) },
+                { -it.kbps },
                 { it.ms },
             )
         )
     }
 
     /**
-     * 选主源策略：云听可用且带宽足够 → 带宽足够中延迟最低 → 实测 kbps 最高 → 第一个。
-     * 这样「延迟最低但只有 50kbps、还不如实时码率」的源不会被选为主源。
+     * 选主源策略（低带宽优先不缓冲）：
+     *  1) 云听（官方台名/台标/节目单）且带宽余量达标 → 优先云听
+     *  2) 带宽充足（余量 ≥ 1.5）里优先音质：源码率高者优先，同码率选余量更大/吞吐更高
+     *  3) 带宽紧张（没有一个余量达标）→ 选余量最高、最扛得住的源（通常是低码率流），
+     *     避免旧策略只看“谁实测吞吐高”而在弱网选了 128kbps 流、结果实时播放跟不上持续缓冲
      */
     private fun pickBest(ranked: List<SpeedRank>): SpeedRank? {
         if (ranked.isEmpty()) return null
         val usable = ranked.filter { it.ok }
-        val ytOk = usable.firstOrNull { YunTingApi.isYtUrl(it.url) && it.kbps >= 64 }
-        val adequate = usable.filter { it.kbps >= 64 }
-        return ytOk
-            ?: adequate.maxByOrNull { it.kbps } // 带宽充足里选吞吐最高（防首包快但被限速到实时的源）
-            ?: usable.maxByOrNull { it.kbps }
-            ?: ranked.first()
+        if (usable.isEmpty()) return ranked.first()
+        val safe = usable.filter { linkRatio(it) >= SAFE_LINK_RATIO }
+        safe.firstOrNull { YunTingApi.isYtUrl(it.url) }?.let { return it }
+        if (safe.isNotEmpty()) {
+            return safe.sortedWith(
+                compareByDescending<SpeedRank> { it.bitrate }
+                    .thenByDescending { linkRatio(it) }
+                    .thenByDescending { it.kbps }
+                    .thenBy { it.ms }
+            ).first()
+        }
+        return usable.sortedWith(
+            compareByDescending<SpeedRank> { linkRatio(it) }
+                .thenByDescending { it.kbps }
+                .thenBy { it.ms }
+        ).first()
     }
 
     private fun hostOf(url: String): String =
@@ -1475,8 +1509,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         bufferWatch?.cancel()
         refresh()
         _ui.update { it.copy(bufferWarn = it.bufferWarn - target.id) }
-        val speedNote = if (best.ok) "选中 ${best.ms}ms/${best.kbps}kbps @${hostOf(primary)}" else "全部超时，暂用第 1 个"
-        return "获取成功：共 ${urls.size} 个源，已测速（$speedNote）"
+        val speedMsg = if (best.ok) "选中 ${speedNote(best)}" else "全部超时，暂用第 1 个"
+        return "获取成功：共 ${urls.size} 个源，已测速（$speedMsg）"
     }
 
     private val autoFetched = HashSet<String>()
@@ -1502,7 +1536,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             writeStationSources(cur, primary, alts, manual = false, syncAt = System.currentTimeMillis(), syncFrom = "自动测速")
             refresh()
             messages.tryEmit(
-                if (best.ok) "已自动选择优质源（${best.ms}ms/${best.kbps}kbps @${hostOf(primary)}，共 ${urls.size} 个源）"
+                if (best.ok) "已自动选择优质源（${speedNote(best)}，共 ${urls.size} 个源）"
                 else "自动测速全部超时，暂用第 1 个源（共 ${urls.size} 个源）"
             )
             // 当前还在播这个台，且正在播的不是最快源 → 切到最快源重播（autoFetched 已记录，不会循环触发）
@@ -2471,7 +2505,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     val ranked = rankBySpeed(fetched)
                     val best = pickBest(ranked) ?: ranked.first()
                     okUrl = best.url
-                    rest = fetched.filter { it != okUrl }
+                    // 备用源按测速余量排序（原先是按渠道抓取顺序，弱网下切源会切到同样扛不住的源）
+                    rest = ranked.map { it.url }.filter { it != okUrl }
                     online++
                 }
 

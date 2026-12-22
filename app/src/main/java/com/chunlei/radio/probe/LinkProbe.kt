@@ -7,18 +7,31 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
+import kotlin.math.roundToInt
 
 /**
- * 单条直播流可用性 + 起播延迟 + 真实吞吐 检测（原生 HttpURLConnection）。
+ * 单条直播流可用性 + 起播延迟 + 真实吞吐 + 源码率 检测（原生 HttpURLConnection）。
  *  - HTTP 非 2xx → 失效
  *  - HLS（#EXTM3U / mpegurl）：解析主列表→变体→媒体列表，校验 #EXTINF/#EXT-X-TARGETDURATION，
  *    抓第一个分片并读最多 64KB / 1.8s 统计吞吐 kbps（分片 2xx 且非 HTML 才算可用）
  *  - 非 HLS：读最多 24KB / 2s 统计吞吐 kbps；音频魔数或 Content-Type 音频类才算可用，HTML/纯文本错误页拒绝
- *  - ms = 起播耗时；kbps = 实测吞吐（用于“带宽够优先”的选源策略，避免首字节快但被限速到实时的源）
+ *  - ms = 起播耗时；kbps = 实测吞吐；bitrate = 源码率估计（kbps，0=未知）：
+ *      · MP3：跳过 ID3v2 后解析 MPEG Layer III 帧头码率表（并用下一帧同步字校验，防假同步）
+ *      · AAC：ADTS 帧头（帧长×采样率/1024 推算）
+ *      · HLS：主列表 BANDWIDTH 优先；其次首个分片 Content-Length/实际完整字节 ÷ EXTINF 时长
+ *    有了 kbps 与 bitrate 就能算「带宽余量倍数 = 实测吞吐 ÷ 源码率」，低带宽时选余量最大的源
  */
 object LinkProbe {
 
-    data class ProbeResult(val ok: Boolean, val code: Int = 0, val note: String = "", val ms: Long = 0, val kbps: Int = 0)
+    data class ProbeResult(
+        val ok: Boolean,
+        val code: Int = 0,
+        val note: String = "",
+        val ms: Long = 0,
+        val kbps: Int = 0,
+        /** 源码率估计（kbps）；0 表示探测不到（如 Ogg/FLAC 或分片无 Content-Length） */
+        val bitrate: Int = 0,
+    )
 
     private const val UA =
         "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
@@ -85,6 +98,112 @@ object LinkProbe {
         }
     }
 
+    // ------------------------------------------------------------ 源码率探测
+
+    private fun u8(b: Byte): Int = b.toInt() and 0xFF
+
+    /** 主列表 #EXT-X-STREAM-INF 的 BANDWIDTH（bps → kbps） */
+    private fun parseHlsBandwidthKbps(text: String): Int {
+        // 注意可能是 “:BANDWIDTH=…”（紧跟冒号）或 “,BANDWIDTH=…”；排除 AVERAGE-BANDWIDTH（前面是 -）
+        val m = Regex("(?:^|[:,\\s])BANDWIDTH=(\\d+)").find(text) ?: return 0
+        val bps = m.groupValues[1].toLongOrNull() ?: return 0
+        return if (bps <= 0L) 0 else (bps / 1000L).toInt().coerceIn(1, 20_000)
+    }
+
+    /** 媒体列表第一个 #EXTINF 的时长（秒） */
+    private fun parseFirstExtinfSec(text: String): Double {
+        val i = text.indexOf("#EXTINF:")
+        if (i < 0) return 0.0
+        val s = text.substring(i + 8).substringBefore(',').substringBefore('\n').trim()
+        return s.toDoubleOrNull() ?: 0.0
+    }
+
+    /** 从音频流开头字节探测源码率（MP3 Layer III / AAC ADTS） */
+    private fun detectBitrateKbps(buf: ByteArray, n: Int): Int {
+        val mp3 = mp3BitrateKbps(buf, n)
+        if (mp3 > 0) return mp3
+        return aacAdtsBitrateKbps(buf, n)
+    }
+
+    /**
+     * MPEG Layer III 帧头码率：
+     *  - 跳过 ID3v2（"ID3" + 版本 + flags + 4 字节 synchsafe 大小）
+     *  - 扫描 0xFFEx 同步字，解析版本/采样率/码率索引，用帧长定位下一帧同步字做校验（防随机数据假同步）
+     */
+    private fun mp3BitrateKbps(buf: ByteArray, n: Int): Int {
+        if (n < 8) return 0
+        var off = 0
+        if (u8(buf[0]) == 0x49 && u8(buf[1]) == 0x44 && u8(buf[2]) == 0x33) {
+            if (n < 10) return 0
+            val size = ((u8(buf[6]) and 0x7F) shl 21) or ((u8(buf[7]) and 0x7F) shl 14) or
+                ((u8(buf[8]) and 0x7F) shl 7) or (u8(buf[9]) and 0x7F)
+            off = 10 + size
+            if (off < 0 || off + 8 > n) return 0
+        }
+        val brV1L3 = intArrayOf(0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320)
+        val brV2L3 = intArrayOf(0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160)
+        val srV1 = intArrayOf(44100, 48000, 32000)
+        var i = off
+        val end = n - 4
+        while (i <= end) {
+            val b0 = u8(buf[i])
+            val b1 = u8(buf[i + 1])
+            if (b0 != 0xFF || (b1 and 0xE0) != 0xE0) { i++; continue }
+            val ver = (b1 ushr 3) and 0x03   // 3=MPEG1, 2=MPEG2, 0=MPEG2.5, 1=保留
+            val layer = (b1 ushr 1) and 0x03 // 1=Layer III
+            if (ver == 1 || layer != 1) { i++; continue }
+            val idx = (u8(buf[i + 2]) ushr 4) and 0x0F
+            val sri = (u8(buf[i + 2]) ushr 2) and 0x03
+            if (idx <= 0 || idx >= 15 || sri >= 3) { i++; continue }
+            val isV1 = ver == 3
+            val br = if (isV1) brV1L3[idx] else brV2L3[idx]
+            val sr = when (ver) {
+                3 -> srV1[sri]
+                2 -> srV1[sri] / 2
+                else -> srV1[sri] / 4
+            }
+            if (br <= 0 || sr <= 0) { i++; continue }
+            val pad = (u8(buf[i + 2]) ushr 1) and 0x01
+            val frameLen = (if (isV1) 144 else 72) * br * 1000 / sr + pad
+            if (frameLen < 24) { i++; continue }
+            val next = i + frameLen
+            val nextSync = next + 1 < n && u8(buf[next]) == 0xFF && (u8(buf[next + 1]) and 0xE0) == 0xE0
+            if (nextSync) return br
+            // 缓冲末尾不足以校验下一帧：只接受第一个疑似帧（仍在开头附近）
+            if (next + 1 >= n && i - off < 2048) return br
+            i++
+        }
+        return 0
+    }
+
+    /** AAC ADTS：帧长 13 bit、采样率索引 4 bit → 码率 = 帧字节 × 8 × 采样率 ÷ 1024 ÷ 1000 */
+    private fun aacAdtsBitrateKbps(buf: ByteArray, n: Int): Int {
+        if (n < 8) return 0
+        val srTab = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+        var i = 0
+        val end = n - 7
+        while (i <= end) {
+            val b0 = u8(buf[i])
+            val b1 = u8(buf[i + 1])
+            // 12 bit 同步字 + layer 字段必须为 00（b1 的低两位看起来是 00，掩码排除 ID/protection 位）
+            if (b0 != 0xFF || (b1 and 0xF6) != 0xF0) { i++; continue }
+            val sri = (u8(buf[i + 2]) ushr 2) and 0x0F
+            if (sri >= srTab.size) { i++; continue }
+            val frameLen = ((u8(buf[i + 3]) and 0x03) shl 11) or (u8(buf[i + 4]) shl 3) or ((u8(buf[i + 5]) ushr 5) and 0x07)
+            if (frameLen < 24) { i++; continue }
+            val next = i + frameLen
+            val nextSync = next + 1 < n && u8(buf[next]) == 0xFF && (u8(buf[next + 1]) and 0xF6) == 0xF0
+            if (nextSync) {
+                val kbps = frameLen * 8L * srTab[sri] / 1024L / 1000L
+                if (kbps > 0) return kbps.toInt().coerceIn(1, 2000)
+            }
+            i++
+        }
+        return 0
+    }
+
+    // ------------------------------------------------------------ 探测主流程
+
     suspend fun check(url: String, timeoutMs: Int = 5000): ProbeResult {
         return withContext(Dispatchers.IO) {
             val t0 = SystemClock.elapsedRealtime()
@@ -107,18 +226,21 @@ object LinkProbe {
                 if (isPlaylist) {
                     runCatching { conn.disconnect() }
                     var pl = head
-                    if (!pl.contains("#EXTINF") && !pl.contains("#EXT-X-STREAM-INF")) {
-                        val more = fetchText(url, timeoutMs, 4096)
+                    // 首包可能截断在任意位置：没有 EXTINF（主列表或媒体列表内容未读完）时再拉一次完整列表
+                    if (!pl.contains("#EXTINF")) {
+                        val more = fetchText(url, timeoutMs, 8192)
                         if (more.length > pl.length) pl = more
                     }
                     var base = url
                     var depth = 0
+                    var bandwidthKbps = parseHlsBandwidthKbps(pl)
                     while (depth < 2) {
                         val variant = firstUri(pl, base, wantVariant = true) ?: break
                         val vtext = fetchText(variant, timeoutMs, 4096)
                         if (!vtext.contains("#EXTM3U", ignoreCase = true)) {
                             return@withContext ProbeResult(false, 0, "变体列表无效", SystemClock.elapsedRealtime() - t0)
                         }
+                        if (bandwidthKbps <= 0) bandwidthKbps = parseHlsBandwidthKbps(pl)
                         pl = vtext
                         base = variant
                         depth++
@@ -129,6 +251,7 @@ object LinkProbe {
                     if (!pl.contains("#EXT-X-TARGETDURATION")) {
                         return@withContext ProbeResult(false, 0, "缺少TARGETDURATION", SystemClock.elapsedRealtime() - t0)
                     }
+                    val extinfSec = parseFirstExtinfSec(pl)
                     val seg = firstUri(pl, base, wantVariant = false)
                         ?: return@withContext ProbeResult(false, 0, "播放列表无分片", SystemClock.elapsedRealtime() - t0)
                     val segStart = SystemClock.elapsedRealtime()
@@ -139,13 +262,15 @@ object LinkProbe {
                         if (sc < 200 || sc > 299) {
                             return@withContext ProbeResult(false, sc, "分片不可用", SystemClock.elapsedRealtime() - t0)
                         }
+                        val contentLen = c3.contentLengthLong
                         val sIns = c3.inputStream
                         val buf = ByteArray(65536)
                         var total = 0
                         var firstSegMs = -1L
+                        var segFinished = false
                         while (total < buf.size && SystemClock.elapsedRealtime() - segStart < 1800) {
                             val r = runCatching { sIns.read(buf, total, buf.size - total) }.getOrDefault(-1)
-                            if (r <= 0) break
+                            if (r <= 0) { segFinished = true; break }
                             total += r
                             if (firstSegMs < 0) firstSegMs = SystemClock.elapsedRealtime() - t0
                         }
@@ -158,7 +283,18 @@ object LinkProbe {
                         }
                         val dt = (SystemClock.elapsedRealtime() - segStart).coerceAtLeast(1L)
                         val kbps = ((total.toLong() * 8L * 1000L) / dt).toInt()
-                        return@withContext ProbeResult(true, sc, "", firstSegMs, kbps)
+                        // 源码率：BANDWIDTH（主列表）→ 分片 Content-Length/完整字节 ÷ EXTINF 时长 → 分片帧头兜底
+                        var br = bandwidthKbps
+                        if (br <= 0 && extinfSec > 0.0) {
+                            val bytes = when {
+                                contentLen > 0L -> contentLen
+                                segFinished -> total.toLong()
+                                else -> 0L
+                            }
+                            if (bytes > 0L) br = (bytes * 8.0 / extinfSec / 1000.0).roundToInt()
+                        }
+                        if (br <= 0) br = detectBitrateKbps(buf, total)
+                        return@withContext ProbeResult(true, sc, "", firstSegMs, kbps, br.coerceIn(0, 20_000))
                     } catch (e: Exception) {
                         return@withContext ProbeResult(false, 0, "分片超时", SystemClock.elapsedRealtime() - t0)
                     } finally {
@@ -194,7 +330,8 @@ object LinkProbe {
                     html -> "返回网页"
                     else -> "无有效音频数据"
                 }
-                ProbeResult(ok, code, note, firstMs, kbps)
+                val br = if (ok) detectBitrateKbps(buf, total) else 0
+                ProbeResult(ok, code, note, firstMs, kbps, br)
             } catch (e: SocketTimeoutException) {
                 ProbeResult(false, 0, "超时", SystemClock.elapsedRealtime() - t0)
             } catch (e: IOException) {
