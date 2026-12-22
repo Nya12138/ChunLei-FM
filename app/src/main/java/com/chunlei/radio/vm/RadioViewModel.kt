@@ -189,11 +189,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private fun activeIdForEpg(): String? = currentStation?.id ?: pendingMediaStation?.id
 
     private fun programExpired(): Boolean {
+        val start = _ui.value.nowProgStart
         val end = _ui.value.nowProgEnd
-        if (end !in 1..2879) return false
+        if (start < 0 || end <= start) return false
         val c = java.util.Calendar.getInstance()
         val mins = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
-        return end <= mins
+        // 当前节目区间 [start,end)：兼容 end=1440（00:00）与跨午夜 end>1440（次日凌晨按 mins+1440）
+        val inProg = (mins >= start && mins < end) || (mins + 1440 >= start && mins + 1440 < end)
+        return !inProg
     }
 
     private fun refreshNowProgram(st: Station, force: Boolean = false) {
@@ -208,11 +211,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
         epgJob = viewModelScope.launch {
             val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            var epgForce = force // 仅首轮强制刷新（跳过 TTL），后续循环走缓存
             while (isActive) {
                 if (activeIdForEpg() != st.id) return@launch
                 val today = dayFmt.format(java.util.Date())
                 val days = try {
-                    YunTingApi.epgFor(st.name, st.id, today)
+                    YunTingApi.epgFor(st.name, st.id, today, force = epgForce)
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -236,6 +240,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     PlaybackService.updateProgramText(if (cur != null) "节目：${cur.name} · ${cur.startText}–${cur.endText}" else null)
                 }
+                epgForce = false
                 var waitMs = cur?.endMin?.let { end ->
                     (((end - mins).coerceAtLeast(1)) * 60_000L).coerceIn(15_000L, 300_000L)
                 } ?: (if (cur == null && !st.id.startsWith("yt-")) 300_000L else 90_000L)
@@ -673,6 +678,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun restoreLast() {
         val st = _ui.value.all.firstOrNull { it.id == alias(store.last) } ?: return
+        if (pendingMediaStation?.id == st.id) pendingMediaStation = null
         currentStation = st
         _ui.update { it.copy(current = st) }
         // 标记：服务连接后自动续播上次的电台
@@ -1685,8 +1691,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val cur = c?.currentMediaItem
                 val stt = c?.playbackState ?: Player.STATE_IDLE
                 val ready = stt == Player.STATE_READY || stt == Player.STATE_BUFFERING
-                if (c != null && cur != null && cur.mediaId == currentStation?.id && ready) c.play()
-                else currentStation?.let { play(it) }
+                if (c != null && cur != null && cur.mediaId == currentStation?.id && ready) {
+                    if (programExpired()) currentStation?.let { st -> runCatching { refreshNowProgram(st, force = true) } }
+                    c.play()
+                } else currentStation?.let { play(it) }
             }
             Playback.IDLE, Playback.ERROR -> {
                 val target = currentStation

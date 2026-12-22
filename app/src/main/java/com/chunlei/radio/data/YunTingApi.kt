@@ -270,7 +270,8 @@ object YunTingApi {
         val h = parts[0].toIntOrNull() ?: return -1
         val m = parts[1].toIntOrNull() ?: return -1
         if (h < 0 || m !in 0..59) return -1
-        if (h >= 24) return 1440
+        if (h == 24 && m == 0) return 1440
+        if (h >= 24) return -1
         return h * 60 + m
     }
 
