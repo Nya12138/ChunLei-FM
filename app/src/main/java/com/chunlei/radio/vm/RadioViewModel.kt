@@ -344,6 +344,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var retryCount = 0
     private var fetchRetryJob: Job? = null
     private var fetchRetryCount = 0
+    /** 一整轮候选线路全部失败后最多再重试的轮数；超过则终止重试并明确提示该台暂无可用流 */
+    private val maxRetryRounds = 3
     private var playRun = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     private val saveRunnable = Runnable { store.save() }
@@ -1085,7 +1087,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 网络中断 / 缓冲卡住时的兜底：按 2s→4s→6s…（上限 10s）退避，反复重试，直到恢复或被用户暂停/切台 */
+    /** 网络中断 / 缓冲卡住时的兜底：按 2s→4s→6s…（上限 10s）退避重试，直到恢复或被用户暂停/切台；
+     *  连续 [maxRetryRounds] 轮全部候选都失败则判定该台暂无可用流（如上游未给流），停止无限重试并明确提示 */
     private fun scheduleRetry(reason: String) {
         val c = controller ?: return
         if (currentStation == null) return
@@ -1094,6 +1097,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         watchdog?.cancel()
         val run = playRun
         retryCount++
+        if (retryCount > maxRetryRounds) {
+            // 多轮全部候选失败：很可能是上游本身没有可用流（而非暂时断网），停下并给出明确提示，避免一直“重试中…”
+            retryJob?.cancel()
+            retryJob = null
+            bufferWatch?.cancel()
+            val st = currentStation ?: return
+            _ui.update {
+                it.copy(
+                    playback = Playback.ERROR,
+                    playbackNote = "该台暂无可用直播流（$reason）",
+                )
+            }
+            messages.tryEmit("无法播放「${st.name}」：多次重试仍失败，该台可能暂无可用直播流")
+            return
+        }
         val waitMs = minOf(2000L * retryCount, 10_000L)
         _ui.update {
             it.copy(
