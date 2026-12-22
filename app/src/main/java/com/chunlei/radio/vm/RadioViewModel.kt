@@ -594,11 +594,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
+                    android.util.Log.e("PlaySrc", "state=BUFFERING url=" + (cands.getOrNull(candIdx) ?: "").take(90))
                     _ui.update { it.copy(playback = Playback.LOADING) }
                     armWatchdog(playRun)
                     watchBuffering()
                 }
                 Player.STATE_READY -> {
+                    android.util.Log.e("PlaySrc", "state=READY url=" + (cands.getOrNull(candIdx) ?: "").take(90))
                     watchdog?.cancel()
                     bufferWatch?.cancel()
                     resetRetry()
@@ -633,6 +635,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
         override fun onPlayerError(error: PlaybackException) {
             if (currentStation == null) return
+            android.util.Log.e("PlaySrc", "onPlayerError code=" + error.errorCode + " " + error.errorCodeName + " msg=" + (error.message ?: "").take(160))
             tryNextCandidate(describe(error))
         }
     }
@@ -666,6 +669,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun tryNextCandidate(reason: String) {
         if (candIdx in cands.indices) lastFailedUrl = cands[candIdx]
+        android.util.Log.e("PlaySrc", "tryNext reason=" + reason + " from=" + (cands.getOrNull(candIdx) ?: "").take(90))
         val next = candIdx + 1
         if (next < cands.size) {
             playCandidate(next)
@@ -736,7 +740,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 选台并播放（直接用本地已保存的线路，不联网；要更新地址请手动「同步线路」） */
     fun play(st: Station) {
         // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
-        val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L
+        val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L && !st.id.startsWith("yt-")
         // 最近播放记录
         store.recent.remove(st.id)
         store.recent.add(0, st.id)
@@ -767,6 +771,31 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun reallyPlay(st: Station) {
+        // 云听目录台（id = yt-{ID}）：直接按云听 ID 实时取多路流（带时效 token）→ 测速 → 最快起播
+        if (st.id.startsWith("yt-")) {
+            _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在获取云听流…") }
+            viewModelScope.launch {
+                val ys = runCatching { YunTingApi.urlsForId(st.id.removePrefix("yt-")) }.getOrDefault(emptyList())
+                if (currentStation?.id != st.id) return@launch
+                android.util.Log.e("PlaySrc", "yt stream for " + st.name + " -> " + ys.joinToString(" | ") { it.take(70) })
+                if (ys.isNotEmpty()) {
+                    val ranked = rankBySpeed(ys)
+                    val ordered = ranked.map { it.first }
+                    cands = (ordered + st.candidates + (StreamStore.get(application, "cn:" + st.id)?.let { listOf(it.url) + it.alts } ?: emptyList()))
+                        .filter { it.startsWith("http") }.distinct().take(16)
+                    candIdx = 0
+                    playRun++
+                    playCandidate(0)
+                } else {
+                    // 云听没拿到：回退旧流程
+                    cands = st.candidates
+                    if (cands.isEmpty()) fetchStreamThenPlay(st) else {
+                        candIdx = 0; playRun++; playCandidate(0)
+                    }
+                }
+            }
+            return
+        }
         // 国内台：第一次播放时去 RoamDial 取一次链接并存本地（之后直接用本地/内置地址）
         if (!st.world && !st.id.startsWith("g-")) {
             val key = "cn:" + st.id
@@ -863,6 +892,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             val mime = StreamProbe.resolveMime(url)
             if (currentStation?.id != st.id || candIdx != i) return@launch
             val cc = controller ?: return@launch
+            android.util.Log.e("PlaySrc", "play cand=" + i + "/" + cands.size + " mime=" + mime + " url=" + url.take(110))
             val item = MediaItem.Builder()
                 .setUri(url)
                 .setMediaId(st.id)
