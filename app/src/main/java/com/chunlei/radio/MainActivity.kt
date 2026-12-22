@@ -79,6 +79,7 @@ import com.chunlei.radio.ui.ExportSheet
 import com.chunlei.radio.ui.FreqSheet
 import com.chunlei.radio.ui.FavPage
 import com.chunlei.radio.ui.GlobalPage
+import com.chunlei.radio.ui.EpgSheet
 import com.chunlei.radio.ui.EqSheet
 import com.chunlei.radio.ui.IconEditorSheet
 import com.chunlei.radio.ui.LinesSheet
@@ -160,6 +161,7 @@ private sealed interface Sheet {
     data object Eq : Sheet
     data class Lines(val st: Station) : Sheet
     data class Icon(val st: Station) : Sheet
+    data class Epg(val st: Station) : Sheet
 }
 
 @Composable
@@ -485,6 +487,7 @@ fun AppRoot(vm: RadioViewModel) {
                         onCopy = { clipboard.setText(AnnotatedString(it)) },
                         onLines = { sheet = Sheet.Lines(it) },
                         onIcon = { sheet = Sheet.Icon(it) },
+                        onEpg = { sheet = Sheet.Epg(it) },
                     )
                     is Sheet.Editor -> EditorSheet(theme, vm, state, s.target, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Preset -> PresetSheet(theme, vm, state, s.st, onDismiss = { sheet = null })
@@ -498,6 +501,7 @@ fun AppRoot(vm: RadioViewModel) {
                     Sheet.Eq -> EqSheet(theme, state, vm, onDismiss = { sheet = null })
                     is Sheet.Lines -> LinesSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Icon -> IconEditorSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
+                    is Sheet.Epg -> EpgSheet(theme, state, s.st, onDismiss = { sheet = null })
                     Sheet.ResetConfirm -> ConfirmSheet(
                         theme, "恢复初始电台库",
                         "会清空收藏、预设、隐藏 / 删除、自定义电台以及所有线路修改和失效记录，且无法撤销。",

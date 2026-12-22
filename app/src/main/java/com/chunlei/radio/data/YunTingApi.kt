@@ -49,6 +49,10 @@ object YunTingApi {
 
     data class Entry(val name: String, val id: String, val group: String)
 
+    data class EpgProgram(val name: String, val startMin: Int, val endMin: Int, val startText: String, val endText: String)
+
+    data class EpgDay(val date: String, val programs: List<EpgProgram>)
+
     @Volatile
     private var entriesCache: List<Entry> = emptyList()
 
@@ -224,20 +228,22 @@ object YunTingApi {
     }
 
     /** 实时请求云听接口（按 ID），返回 JSON（带缓存 10 分钟避免同一轮多次重复请求） */
-    private fun fetchInfo(id: String): JSONObject? {
-        val today = today()
+    private fun fetchInfo(id: String): JSONObject? = postApi(id, "", today())
+
+    /** 云听 ytapi POST：startdate/enddate 都非空（yyyy-MM-dd）时返回按天节目单（con[].progamlist[]） */
+    private fun postApi(id: String, startDate: String, endDate: String): JSONObject? {
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(API).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 5000
-                readTimeout = 8000
+                readTimeout = 9000
                 doOutput = true
                 requestMethod = "POST"
                 setRequestProperty("equipmentsource", "WEB")
                 setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14)")
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
             }
-            val body = "startdate=&enddate=$today&broadCastId=$id"
+            val body = "startdate=$startDate&enddate=$endDate&broadCastId=$id"
             conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             if (conn.responseCode !in 200..299) return null
             val text = conn.inputStream.use { it.bufferedReader(Charsets.UTF_8).readText() }
@@ -247,6 +253,64 @@ object YunTingApi {
         } finally {
             runCatching { conn?.disconnect() }
         }
+    }
+
+    // ============================================================ 节目单（EPG）
+
+    private val epgCache = ConcurrentHashMap<String, Pair<Long, List<EpgDay>>>()
+    private const val EPG_TTL = 5L * 60 * 1000
+
+    private fun parseTime(t: String, end: Boolean): Int {
+        val parts = t.trim().split(':')
+        val h = parts.getOrNull(0)?.toIntOrNull() ?: 0
+        val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val v = h * 60 + m
+        if (h >= 24) return 1440
+        return v.coerceIn(0, 1439)
+    }
+
+    /**
+     * 取节目单（昨天/今天/明天等单日）：优先按 stationId="yt-{云听ID}" 直查，否则按台名匹配云听表。
+     * 返回按天分组的节目列表（date = yyyy-MM-dd），查不到返回空列表（该台不在云听节目库 / 网络失败）。
+     */
+    suspend fun epgFor(name: String, stationId: String?, date: String): List<EpgDay> = withContext(Dispatchers.IO) {
+        val ids: List<String> = if (stationId != null && stationId.startsWith("yt-")) {
+            listOf(stationId.removePrefix("yt-"))
+        } else {
+            matchIds(name, table())
+        }
+        if (ids.isEmpty()) return@withContext emptyList()
+        val key = ids[0] + "|" + date
+        val now = now()
+        epgCache[key]?.let { if (now - it.first < EPG_TTL && it.second.isNotEmpty()) return@withContext it.second }
+        val root = postApi(ids[0], date, date) ?: return@withContext emptyList()
+        val con = root.optJSONArray("con") ?: return@withContext emptyList()
+        val days = ArrayList<EpgDay>()
+        for (i in 0 until con.length()) {
+            val d = con.optJSONObject(i) ?: continue
+            val dt = d.optString("datetime", "").ifBlank { date }
+            val pl = d.optJSONArray("progamlist") ?: continue
+            val progs = ArrayList<EpgProgram>()
+            for (j in 0 until pl.length()) {
+                val p = pl.optJSONObject(j) ?: continue
+                val nm = p.optString("name", "").trim()
+                if (nm.isEmpty()) continue
+                val stText = p.optString("startTime", "").trim()
+                val etText = p.optString("endTime", "").trim()
+                val stMin = parseTime(stText, false)
+                var etMin = parseTime(etText, true)
+                if (etMin == 0) etMin = 1440
+                if (etMin <= stMin) etMin = stMin + 30
+                progs.add(EpgProgram(nm, stMin, etMin, stText, etText))
+            }
+            progs.sortBy { it.startMin }
+            days.add(EpgDay(dt, progs))
+        }
+        if (days.isNotEmpty()) {
+            if (epgCache.size > 200) epgCache.clear()
+            epgCache[key] = now to days
+        }
+        days
     }
 
     /** 带 5 分钟缓存的云听信息获取（避免 urlsFor/urlsForId/logoFor 同一 id 反复 POST） */
