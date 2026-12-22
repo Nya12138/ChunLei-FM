@@ -109,8 +109,8 @@ object StationIcon {
 
     /** 同一个台（名+台id）并发只下一次；其他请求共用结果。取消的调用方不影响其他等待者。 */
     suspend fun load(name: String, prov: String = "cn", stationId: String? = null): Bitmap? {
+        if (stationId != null) bitmaps.get(userKey(stationId))?.let { return it } // 用户自定义优先
         bitmaps.get(name)?.let { return it }
-        if (stationId != null) bitmaps.get(userKey(stationId))?.let { return it }
         val key = (stationId ?: "") + "|" + name
         val def = CompletableDeferred<Bitmap?>()
         val prev = inflight.putIfAbsent(key, def)

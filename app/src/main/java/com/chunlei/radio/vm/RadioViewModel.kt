@@ -763,6 +763,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 取流失败（网络异常）时的兜底重试：2s→4s…（上限 10s）反复尝试，直到取到地址或被用户暂停 / 切台 */
     private fun scheduleFetchRetry(st: Station, run: Int) {
         val c = controller ?: return
+        if (_ui.value.playback == Playback.PAUSED) return // 用户已暂停：不把 UI 改回“重试中”
         watchdog?.cancel()
         fetchRetryCount++
         val waitMs = minOf(2000L * fetchRetryCount, 10_000L)

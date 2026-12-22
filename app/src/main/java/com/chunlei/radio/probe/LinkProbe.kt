@@ -49,27 +49,26 @@ object LinkProbe {
             total += n
             val s = String(buf, 0, total, Charsets.ISO_8859_1)
             if (s.contains("#EXTM3U")) {
-                if (total >= max / 2) break
                 val ls = s.replace("\r", "").split('\n')
-                // 媒体列表：#EXTINF 后必须已经有一条完整的 URI 行（行尾有换行，即不是被截断的最后一段）
+                var ready = false
+                // 媒体列表：#EXTINF 后已有一条完整 URI 行（行后还有换行，即不是被截断的末段）
                 val idxInf = ls.indexOfFirst { it.trim().startsWith("#EXTINF") }
                 if (idxInf >= 0) {
-                    for (k in idxInf + 1 until ls.size) {
+                    ready = (idxInf + 1 until ls.lastIndex).any { k ->
                         val t = ls[k].trim()
-                        if (t.isEmpty() || t.startsWith("#")) continue
-                        if (k < ls.lastIndex) break
-                        break
+                        t.isNotEmpty() && !t.startsWith("#")
                     }
-                    val completeUri = (idxInf + 1 until ls.lastIndex).any { k ->
-                        val t = ls[k].trim(); t.isNotEmpty() && !t.startsWith("#") && ls[k + 1].isNotEmpty()
-                    }
-                    if (completeUri) break
                 }
-                // 主列表：STREAM-INF 后的非注释 URI 行已完整（后面还有换行）
-                val idxSt = ls.indexOfFirst { it.trim().startsWith("#EXT-X-STREAM-INF") }
-                if (idxSt >= 0 && (idxSt + 1 until ls.lastIndex).any { k ->
-                        val t = ls[k].trim(); k > idxSt && t.isNotEmpty() && !t.startsWith("#")
-                    }) break
+                // 主列表：STREAM-INF 后的非注释 URI 行已完整
+                if (!ready) {
+                    val idxSt = ls.indexOfFirst { it.trim().startsWith("#EXT-X-STREAM-INF") }
+                    if (idxSt >= 0) {
+                        ready = (idxSt + 1 until ls.lastIndex).any { k ->
+                            val t = ls[k].trim(); t.isNotEmpty() && !t.startsWith("#")
+                        }
+                    }
+                }
+                if (ready) break
             }
         }
         return String(buf, 0, total, Charsets.ISO_8859_1)
