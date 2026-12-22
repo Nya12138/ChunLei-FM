@@ -365,6 +365,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         if (c.currentMediaItem != null) {
             autoPlayPending = false
+            // 服务已在播放（如从原子岛/通知栏回到应用、ViewModel 重建）：补拉当前节目与时间段
+            currentStation?.let { runCatching { refreshNowProgram(it) } }
             return
         }
         autoPlayPending = false
@@ -400,11 +402,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (name.isEmpty() || !seen.add(name + "|" + e.id)) continue
             val area = CnGeo.areaOf(name)
             val prov = when {
-                e.group == "央广" -> "cn"
-                area != null && area.second.isNotBlank() -> area.second
+                e.group == "央广" || e.group == "总台" -> "cn"
                 CnGeo.isNational(name) -> "cn"
-                e.group.isNotBlank() -> CnGeo.provOf(e.group, name).ifBlank { "other" }
-                else -> "other"
+                area != null && area.second.isNotBlank() -> area.second
+                else -> {
+                    // 云听 group-title 是中文省名（安徽/福建…）：用中文映射；再退回台名里的省名
+                    val g = CnGeo.provIdOfZhGroup(e.group)
+                    if (g.isNotBlank()) g else CnGeo.provFromName(name).ifBlank { "other" }
+                }
             }
             val city = area?.first?.takeIf { it.isNotBlank() } ?: ""
             out.add(
@@ -495,6 +500,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         combined.addAll(out)
         val merged = mergeVariants(combined)
         aliasIds = merged.second
+        // 恢复原逻辑：国内电台全部展示（云听目录台与 RoamDial 目录合并）；有云听源的台在 UI 上标注「云听」标签
         return merged.first
     }
 
@@ -680,6 +686,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                             refresh()
                         }
                     }
+                    currentStation?.let { runCatching { refreshNowProgram(it) } }
                     when {
                         c.playbackState == Player.STATE_BUFFERING -> _ui.update { it.copy(playback = Playback.LOADING) }
                         c.isPlaying -> _ui.update { it.copy(playback = Playback.PLAYING) }
@@ -1585,6 +1592,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 回到前台：立即撤销伪暂停（恢复为 PLAYING），不影响音频 */
     fun onAppForeground() {
         PlaybackService.cancelIslandNudge()
+        // 保底：从原子岛/通知栏回前台后，若节目丢失（如 ViewModel 重建、转换期间）重拉一次
+        currentStation?.let { st ->
+            if (_ui.value.nowProgram.isBlank() || _ui.value.nowProgramTime.isBlank()) {
+                runCatching { refreshNowProgram(st) }
+            }
+        }
     }
 
     /** 上一个 / 下一个电台（首页按钮与通知控制台共用） */
