@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -284,7 +285,13 @@ private fun CarMiniBar(
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f).clickable { onOpen() }) {
                 Text(cur?.name ?: "未选择电台", color = theme.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(if (playing) "正在播放" else "点击展开播放页", color = if (playing) theme.accent else theme.muted, fontSize = 10.sp, maxLines = 1)
+                Text(
+                    if (state.nowProgram.isNotBlank()) {
+                        "正在播放 · ${state.nowProgram}" + (if (state.nowProgramTime.isNotBlank()) " ${state.nowProgramTime}" else "")
+                    } else if (playing) "正在播放" else "点击展开播放页",
+                    color = if (playing) theme.accent else theme.muted, fontSize = 10.sp, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             CarIconButton(theme, size = 34.dp, onClick = onPrev) { CarGlyph.PREV }
             CarIconButton(theme, size = 34.dp, onClick = onPower, solid = true) { if (playing) CarGlyph.PAUSE else CarGlyph.PLAY }
@@ -314,6 +321,13 @@ private fun CarHomePage(
     var showVol by remember { mutableStateOf(false) }
     var sleepStep by remember { mutableStateOf(0) }
     var rightTab by remember { mutableStateOf("recent") }
+    var carNowMin by remember { mutableIntStateOf(carNowMinute()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(15_000)
+            carNowMin = carNowMinute()
+        }
+    }
 
     Column(Modifier.fillMaxSize().padding(horizontal = 22.dp, vertical = 12.dp)) {
         // ---------- 上：左 台名+大频谱 / 右 方块选台
@@ -348,12 +362,33 @@ private fun CarHomePage(
                     color = theme.muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
                 if (state.nowProgram.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "当前节目：${state.nowProgram}",
-                        color = theme.accent, fontSize = 12.5.sp, fontWeight = FontWeight.Bold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("当前节目", color = theme.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            state.nowProgram, color = theme.ink, fontSize = 17.sp, fontWeight = FontWeight.Black,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                        )
+                        if (state.nowProgramTime.isNotBlank()) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(state.nowProgramTime, color = theme.accent2, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.height(5.dp))
+                    val total = (state.nowProgEnd - state.nowProgStart).coerceAtLeast(1)
+                    val frac = if (state.nowProgStart >= 0 && state.nowProgEnd > state.nowProgStart) {
+                        ((carNowMin - state.nowProgStart).toFloat() / total).coerceIn(0f, 1f)
+                    } else 0f
+                    Box(
+                        Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                            .background(theme.muted.copy(alpha = 0.25f)),
+                    ) {
+                        Box(
+                            Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(Brush.horizontalGradient(listOf(theme.accent, theme.accent2))),
+                        )
+                    }
                 }
                 Spacer(Modifier.height(16.dp))
                 // 大频谱：与手机端 LiveWave 同款（横向渐变 + 居中对称），幅度取 2/3
@@ -1121,4 +1156,9 @@ private fun CarSkeletonRow(theme: AppTheme) {
             Box(Modifier.fillMaxWidth(0.26f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(theme.muted.copy(alpha = alpha * 0.24f)))
         }
     }
+}
+
+private fun carNowMinute(): Int {
+    val c = java.util.Calendar.getInstance()
+    return c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
 }

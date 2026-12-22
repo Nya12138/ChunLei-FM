@@ -17,6 +17,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +47,7 @@ import com.chunlei.radio.theme.ThemeId
 import com.chunlei.radio.vm.Playback
 import com.chunlei.radio.vm.RadioViewModel
 import com.chunlei.radio.vm.UiState
+import java.util.Calendar
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -73,8 +81,7 @@ fun HeroPlayer(
     val freq = StationFmt.freqText(st)
     val hasFreq = freq.isNotEmpty()
     val name = st?.name ?: "未选台"
-    val subBase = st?.let { StationFmt.subtitle(it, vm.provName(it.prov)) } ?: "从下方挑一个电台，开始收听"
-    val sub = if (state.nowProgram.isNotBlank()) "$subBase · 当前节目：${state.nowProgram}" else subBase
+    val sub = st?.let { StationFmt.subtitle(it, vm.provName(it.prov)) } ?: "从下方挑一个电台，开始收听"
     val onToggle: () -> Unit = { vm.togglePower() }
     val onPrev: () -> Unit = { vm.stepStation(-1) }
     val onNext: () -> Unit = { vm.stepStation(1) }
@@ -157,7 +164,7 @@ private fun InkHero(
             IconBtn(GlyphKind.HEART, if (fav) theme.accent else theme.inkSoft, size = 38.dp, iconSize = 19.dp, filled = fav, onClick = onHeart)
             IconBtn(GlyphKind.MORE, theme.muted, size = 36.dp, iconSize = 18.dp, onClick = onMore)
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -200,7 +207,7 @@ private fun GlassHero(
             Spacer(Modifier.width(8.dp))
             CircleBtn(theme, GlyphKind.MORE, theme.inkSoft, 42.dp, bg = Color(0xB3FFFFFF), border = Color.White, onClick = onMore)
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -252,7 +259,7 @@ private fun SignalHero(
                 if (fav) BtnTone.PRIMARY else BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp, onClick = onHeart,
             )
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -321,6 +328,90 @@ private fun HaloHero(
             CircleBtn(theme, GlyphKind.NEXT, theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, onClick = onNext)
             CircleBtn(theme, GlyphKind.HEART, if (fav) theme.accent2 else theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, filled = fav, onClick = onHeart)
         }
-        VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
+    }
+}
+
+// ============================================================ 节目时间条 + 折叠音量
+
+private fun heroNowMinute(): Int {
+    val c = Calendar.getInstance()
+    return c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
+}
+
+/**
+ * 播放页底部操作区：有当前节目时展示「节目名 + 时间段 + 进度条」（名字与时间加大加粗显眼）；
+ * 原来的音量滑杆默认折叠为一行小按钮，点击展开/收起。
+ */
+@Composable
+private fun HeroVolumeAndProgram(
+    theme: AppTheme,
+    state: UiState,
+    onVolume: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var volOpen by remember { mutableStateOf(false) }
+    var nowMin by remember { mutableIntStateOf(heroNowMinute()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15_000)
+            nowMin = heroNowMinute()
+        }
+    }
+    Column(modifier.fillMaxWidth()) {
+        if (state.nowProgram.isNotBlank()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "节目", color = theme.accent, fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Black, letterSpacing = 1.sp,
+                )
+                Spacer(Modifier.width(7.dp))
+                Text(
+                    state.nowProgram, color = theme.ink, fontSize = 15.sp, fontWeight = FontWeight.Black,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                )
+                if (state.nowProgramTime.isNotBlank()) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        state.nowProgramTime, color = theme.accent2,
+                        fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1,
+                    )
+                }
+            }
+            Spacer(Modifier.height(5.dp))
+            val total = (state.nowProgEnd - state.nowProgStart).coerceAtLeast(1)
+            val frac = if (state.nowProgStart >= 0 && state.nowProgEnd > state.nowProgStart) {
+                ((nowMin - state.nowProgStart).toFloat() / total).coerceIn(0f, 1f)
+            } else 0f
+            Box(
+                Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                    .background(theme.muted.copy(alpha = 0.25f)),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp))
+                        .background(Brush.horizontalGradient(listOf(theme.accent, theme.accent2))),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        // 音量默认折叠：一行小按钮，点击展开滑杆
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                .clickable { volOpen = !volOpen }.padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "音量 ${(state.volume * 10).toInt().coerceIn(0, 10)}",
+                color = theme.muted, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.6.sp,
+            )
+            Spacer(Modifier.weight(1f))
+            Text(
+                if (volOpen) "收起 ▲" else "调节 ▼",
+                color = theme.inkSoft, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+            )
+        }
+        if (volOpen) {
+            VolumeBar(theme, state.volume, onVolume, Modifier.padding(top = 4.dp))
+        }
     }
 }

@@ -258,67 +258,76 @@ object YunTingApi {
     // ============================================================ 节目单（EPG）
 
     private val epgCache = ConcurrentHashMap<String, Pair<Long, List<EpgDay>>>()
+    private val epgMutex = Mutex()
     private const val EPG_TTL = 5L * 60 * 1000
+    private const val EPG_EMPTY_TTL = 2L * 60 * 1000
 
-    private fun parseTime(t: String, end: Boolean): Int {
+    private fun parseTime(t: String): Int {
         val parts = t.trim().split(':')
-        val h = parts.getOrNull(0)?.toIntOrNull() ?: 0
+        val h = parts.getOrNull(0)?.toIntOrNull() ?: return 0
         val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
-        val v = h * 60 + m
         if (h >= 24) return 1440
-        return v.coerceIn(0, 1439)
+        return (h * 60 + m).coerceIn(0, 1439)
     }
 
+    private fun normalizeDate(d: String): String = if (d.length >= 10) d.take(10) else d
+
     /**
-     * 取节目单（昨天/今天/明天等单日）：优先按 stationId="yt-{云听ID}" 直查，否则按台名匹配云听表。
-     * 返回按天分组的节目列表（date = yyyy-MM-dd），查不到返回空列表（该台不在云听节目库 / 网络失败）。
+     * 取节目单（单日）：优先按 stationId="yt-{云听ID}" 直查，否则按台名匹配云听表。
+     * 网络失败回退旧缓存；空结果短缓存（2 分钟）；并发请求用 Mutex 串行。
      */
     suspend fun epgFor(name: String, stationId: String?, date: String): List<EpgDay> = withContext(Dispatchers.IO) {
+        val want = normalizeDate(date)
         val ids: List<String> = if (stationId != null && stationId.startsWith("yt-")) {
             listOf(stationId.removePrefix("yt-"))
         } else {
             matchIds(name, table())
         }
         if (ids.isEmpty()) return@withContext emptyList()
-        val key = ids[0] + "|" + date
-        val now = now()
-        epgCache[key]?.let { if (now - it.first < EPG_TTL && it.second.isNotEmpty()) return@withContext it.second }
-        val root = postApi(ids[0], date, date) ?: return@withContext emptyList()
-        val con = root.optJSONArray("con") ?: return@withContext emptyList()
-        val days = ArrayList<EpgDay>()
-        for (i in 0 until con.length()) {
-            val d = con.optJSONObject(i) ?: continue
-            val dt = d.optString("datetime", "").ifBlank { date }
-            val pl = d.optJSONArray("progamlist") ?: continue
-            val progs = ArrayList<EpgProgram>()
-            for (j in 0 until pl.length()) {
-                val p = pl.optJSONObject(j) ?: continue
-                val nm = p.optString("name", "").trim()
-                if (nm.isEmpty()) continue
-                val stText = p.optString("startTime", "").trim()
-                val etText = p.optString("endTime", "").trim()
-                val stMin = parseTime(stText, false)
-                var etMin = parseTime(etText, true)
-                if (etMin == 0) etMin = 1440
-                if (etMin <= stMin) etMin = stMin + 30
-                progs.add(EpgProgram(nm, stMin, etMin, stText, etText))
+        val key = ids[0] + "|" + want
+        epgMutex.withLock {
+            val now = now()
+            val cached = epgCache[key]
+            if (cached != null) {
+                val ttl = if (cached.second.isEmpty()) EPG_EMPTY_TTL else EPG_TTL
+                if (now - cached.first < ttl) return@withLock cached.second
             }
-            progs.sortBy { it.startMin }
-            days.add(EpgDay(dt, progs))
-        }
-        if (days.isNotEmpty()) {
+            val root = postApi(ids[0], want, want)
+            if (root == null) return@withLock cached?.second ?: emptyList()
+            val con = root.optJSONArray("con")
+            val days = ArrayList<EpgDay>()
+            if (con != null) for (i in 0 until con.length()) {
+                val d = con.optJSONObject(i) ?: continue
+                val dt = normalizeDate(d.optString("datetime", "").ifBlank { want })
+                val pl = d.optJSONArray("progamlist") ?: continue
+                val progs = ArrayList<EpgProgram>()
+                for (j in 0 until pl.length()) {
+                    val p = pl.optJSONObject(j) ?: continue
+                    val nm = p.optString("name", "").trim()
+                    if (nm.isEmpty()) continue
+                    val stText = p.optString("startTime", "").trim()
+                    val etText = p.optString("endTime", "").trim()
+                    val stMin = parseTime(stText)
+                    if (stMin >= 1440) continue
+                    var etMin = parseTime(etText)
+                    if (etMin <= stMin) etMin += 1440
+                    progs.add(EpgProgram(nm, stMin, etMin, stText, etText))
+                }
+                progs.sortBy { it.startMin }
+                days.add(EpgDay(dt, progs))
+            }
             if (epgCache.size > 200) epgCache.clear()
             epgCache[key] = now to days
+            days
         }
-        days
     }
 
-    /** 带 5 分钟缓存的云听信息获取（避免 urlsFor/urlsForId/logoFor 同一 id 反复 POST） */
+    /** 带 5 分钟缓存的云听信息获取（urlsFor/urlsForId/logoFor 共用，避免重复 POST） */
     private fun infoCached(id: String): JSONObject? {
         val now = now()
         val c = infoCache[id]
         if (c != null && now - c.first < INFO_TTL && c.second.length() > 0) return c.second
-        val o = fetchInfo(id) ?: return null // 过期后刷新失败就返回 null，避免旧 token 再进 urlCache 被当新地址
+        val o = fetchInfo(id) ?: return null
         if (o.length() > 0) {
             if (infoCache.size > 400) infoCache.clear()
             infoCache[id] = now to o
