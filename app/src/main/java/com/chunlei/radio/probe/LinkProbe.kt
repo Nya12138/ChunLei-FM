@@ -47,10 +47,10 @@ object LinkProbe {
             val n = runCatching { ins.read(buf, total, max - total) }.getOrDefault(-1)
             if (n <= 0) break
             total += n
-            val s = String(buf, 0, total, Charsets.UTF_8)
+            val s = String(buf, 0, total, Charsets.ISO_8859_1)
             if (s.contains("#EXTM3U") && (s.contains("#EXTINF") || s.contains("#EXT-X-STREAM-INF") || total >= 2048)) break
         }
-        return String(buf, 0, total, Charsets.UTF_8)
+        return String(buf, 0, total, Charsets.ISO_8859_1)
     }
 
     private fun resolve(base: String, rel: String): String {
@@ -122,6 +122,13 @@ object LinkProbe {
                         base = variant
                         depth++
                     }
+                    // 媒体列表必需标签（ExoPlayer 解析强制要求）
+                    if (!pl.contains("#EXTINF")) {
+                        return@withContext ProbeResult(false, 0, "播放列表无分片", SystemClock.elapsedRealtime() - t0)
+                    }
+                    if (!pl.contains("#EXT-X-TARGETDURATION")) {
+                        return@withContext ProbeResult(false, 0, "缺少TARGETDURATION", SystemClock.elapsedRealtime() - t0)
+                    }
                     // 抓取第一个媒体分片，验证真的能拿到数据
                     val seg = firstUri(pl, base, wantVariant = false)
                         ?: return@withContext ProbeResult(false, 0, "播放列表无分片", SystemClock.elapsedRealtime() - t0)
@@ -145,10 +152,15 @@ object LinkProbe {
                     }
                 }
 
-                val html = head.trim().startsWith("<")
-                val typeOk = ct.contains("mpegurl") || ct.contains("audio") || ct.contains("octet-stream") ||
-                    ct.contains("mpeg") || ct.contains("aac") || ct.contains("ogg") || ct.contains("mp2t")
-                val ok = !html && (typeOk || head.isNotEmpty())
+                val html = head.trimStart().startsWith("<")
+                val b0 = if (head.isNotEmpty()) head[0].code else -1
+                // 音频/容器特征魔数（ISO-8859-1 读取保留原始字节）
+                val audioMagic = head.startsWith("ID3") || b0 == 0xFF || b0 == 0x47 || head.startsWith("fLaC") ||
+                    head.startsWith("OggS") || (head.length > 8 && head.regionMatches(4, "ftyp", 0, 4))
+                val typeOk = ct.contains("mpegurl") || ct.contains("audio") || ct.contains("mpeg") ||
+                    ct.contains("aac") || ct.contains("ogg") || ct.contains("mp2t") || ct.contains("opus") || ct.contains("flac")
+                // 非 HLS：要么符合音频魔数，要么 Content-Type 明确为音频类且有数据；纯文本/JSON 错误页不再当可用
+                val ok = !html && (audioMagic || (typeOk && head.isNotEmpty()))
                 val note = when {
                     ok -> ""
                     html -> "返回网页"

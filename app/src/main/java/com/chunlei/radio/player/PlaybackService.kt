@@ -43,6 +43,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var themedPlayer: CarControlPlayer? = null
     private var nudgePlayer: NudgePlayer? = null
+    private var eqSessionId: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -61,8 +62,8 @@ class PlaybackService : MediaSessionService() {
         //  prioritizeTimeOverSizeThresholds：以时长为先，不会因字节上限提前停止预存
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 25_000,
-                /* maxBufferMs = */ 180_000,
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 120_000,
                 /* bufferForPlaybackMs = */ 2_000,
                 /* bufferForPlaybackAfterRebufferMs = */ 4_000,
             )
@@ -93,10 +94,19 @@ class PlaybackService : MediaSessionService() {
             val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
             val sid = am.generateAudioSessionId()
             if (sid > 0) {
+                eqSessionId = sid
                 p.setAudioSessionId(sid)
                 AudioEqController.attach(this, sid)
             }
         }
+        // 均衡器初始化若失败（无音频轨/系统异常）：每次 READY 时重试一次，避免 UI 显示已开启但无效果
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && eqSessionId > 0 && !AudioEqController.isAttached()) {
+                    AudioEqController.attach(this@PlaybackService, eqSessionId)
+                }
+            }
+        })
 
         // 方向盘 / 蓝牙按键：把 next/prev 命令接管成「切台」
         val carPlayer = CarControlPlayer(this, p)

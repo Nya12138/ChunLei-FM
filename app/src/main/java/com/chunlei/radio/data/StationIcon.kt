@@ -8,7 +8,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -35,6 +38,7 @@ object StationIcon {
     private val artworkBytesCache = ConcurrentHashMap<String, ByteArray>()
     private val missing = Collections.synchronizedSet(HashSet<String>())
     private val limit = Semaphore(6)
+    private val inflight = ConcurrentHashMap<String, CompletableDeferred<Bitmap?>>()
 
     @Volatile
     private var dir: File? = null
@@ -103,7 +107,25 @@ object StationIcon {
         )
     }
 
+    /** 同一个台（名+台id）并发只下一次；其他请求共用结果。取消的调用方不影响其他等待者。 */
     suspend fun load(name: String, prov: String = "cn", stationId: String? = null): Bitmap? {
+        bitmaps.get(name)?.let { return it }
+        if (stationId != null) bitmaps.get(userKey(stationId))?.let { return it }
+        if (name in missing) return null
+        val key = (stationId ?: "") + "|" + name
+        val def = CompletableDeferred<Bitmap?>()
+        val prev = inflight.putIfAbsent(key, def)
+        if (prev != null) return prev.await()
+        val res = try {
+            loadInternal(name, prov, stationId)
+        } finally {
+            inflight.remove(key, def)
+        }
+        def.complete(res)
+        return res
+    }
+
+    private suspend fun loadInternal(name: String, prov: String, stationId: String?): Bitmap? {
         // 0) 用户自定义图标（最高优先：文件存在即用，不再走自动图标库）
         if (stationId != null) {
             bitmaps.get(userKey(stationId))?.let { return it }
@@ -145,6 +167,7 @@ object StationIcon {
                 }
                 // 3) 联网：fanmingming 图标库
                 for (n in candidateNames(name)) {
+                    coroutineContext.ensureActive()
                     for (u in fanmingUrls(n)) {
                         val bm = runCatching { fetchBitmap(u) }.getOrNull()
                         if (bm != null) {
@@ -187,6 +210,7 @@ object StationIcon {
                     }
                 }
                 // 5) 记未命中（内存 + 磁盘 7 天）
+                if (missing.size > 3000) missing.clear()
                 missing.add(name)
                 runCatching { miss?.let { File(it.path).also { m -> if (m.exists()) m.setLastModified(System.currentTimeMillis()) else m.createNewFile() } } }
                 null
@@ -209,7 +233,7 @@ object StationIcon {
 
     private fun writeAtomically(f: File?, bytes: ByteArray) {
         if (f == null) return
-        val tmp = File(f.path + ".tmp")
+        val tmp = File(f.path + "." + System.nanoTime() + ".tmp")
         tmp.writeBytes(bytes)
         if (!tmp.renameTo(f)) {
             runCatching { f.writeBytes(bytes); tmp.delete() }
@@ -217,6 +241,7 @@ object StationIcon {
     }
 
     private fun cache(name: String, bm: Bitmap) {
+        if (artworkBytesCache.size > 1500) artworkBytesCache.clear()
         bitmaps.put(name, bm)
         runCatching {
             val jpg = jpegArtwork(bm) ?: return@runCatching
@@ -267,11 +292,12 @@ object StationIcon {
     }
 
     private fun fetchBitmap(u: String): Bitmap? {
+        // 连接 2.5s / 读 4s：尽量不长时间占住协程与并发名额
         var conn: HttpURLConnection? = null
         try {
             conn = (URL(u).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 3000
-                readTimeout = 5000
+                connectTimeout = 2500
+                readTimeout = 4000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "ChunleiRadio/1.0 (Android)")
             }

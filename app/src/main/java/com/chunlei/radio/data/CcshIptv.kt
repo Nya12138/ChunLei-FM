@@ -125,15 +125,26 @@ object CcshIptv {
         cache
     }
 
+    /** 取 #EXTINF 属性之后（引号外的第一个逗号）后的台名 */
+    private fun extinfName(l: String): String {
+        var q = false
+        for (i in l.indices) {
+            val c = l[i]
+            if (c == '"') q = !q
+            if (c == ',' && !q) return l.substring(i + 1).trim()
+        }
+        return l.substringAfterLast(',', "").trim()
+    }
+
     private fun parse(text: String): Map<String, List<String>> {
         val map = LinkedHashMap<String, MutableList<String>>()
         var name: String? = null
         for (raw in text.replace("\r", "").split('\n')) {
             val l = raw.trim()
             if (l.startsWith("#EXTINF")) {
-                val afterComma = l.substringAfter(',', "").trim()
+                val afterComma = extinfName(l)
                 val tvg = Regex("tvg-name=\"([^\"]+)\"").find(l)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-                name = (afterComma.ifEmpty { tvg }).takeIf { it.isNotEmpty() && !it.contains(":") } ?: tvg.takeIf { it.isNotEmpty() }
+                name = afterComma.ifEmpty { tvg }
             } else if (l.startsWith("http") && name != null) {
                 if (isAudio(l)) map.getOrPut(name) { ArrayList() }.add(l)
                 name = null
