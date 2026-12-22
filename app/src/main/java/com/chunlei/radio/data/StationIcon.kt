@@ -153,7 +153,18 @@ object StationIcon {
                         }
                     }
                 }
-                // 4) 联网：Radio Browser favicon 兜底
+                // 4) 云听台标兜底（broadcastLiveImg，国内台优先于 RB favicon）
+                runCatching {
+                    val ytLogo = YunTingApi.logoFor(name)
+                    if (!ytLogo.isNullOrBlank()) {
+                        val bm = fetchBitmap(ytLogo)
+                        if (bm != null) {
+                            cache(name, bm)
+                            return@withPermit bm
+                        }
+                    }
+                }
+                // 4.5) 联网：Radio Browser favicon 兜底（最后的自动兜底）
                 val cc = when {
                     prov == "cn" -> "CN"
                     prov.length == 2 -> prov.uppercase()
@@ -173,17 +184,6 @@ object StationIcon {
                     if (bm != null) {
                         cache(name, bm)
                         return@withPermit bm
-                    }
-                }
-                // 4.5) 云听台标兜底（broadcastLiveImg）
-                runCatching {
-                    val ytLogo = YunTingApi.logoFor(name)
-                    if (!ytLogo.isNullOrBlank()) {
-                        val bm = fetchBitmap(ytLogo)
-                        if (bm != null) {
-                            cache(name, bm)
-                            return@withPermit bm
-                        }
                     }
                 }
                 // 5) 记未命中（内存 + 磁盘 7 天）
