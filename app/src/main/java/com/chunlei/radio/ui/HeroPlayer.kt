@@ -357,7 +357,8 @@ private fun HeroVolumeAndProgram(
     modifier: Modifier = Modifier,
 ) {
     var volOpen by remember { mutableStateOf(false) }
-    val popupOffsetY = with(LocalDensity.current) { 42.dp.roundToPx() }
+    val density = LocalDensity.current
+    val popupOffsetY = remember(density) { with(density) { 42.dp.roundToPx() } }
     var nowMin by remember { mutableIntStateOf(heroNowMinute()) }
     LaunchedEffect(Unit) {
         while (true) {

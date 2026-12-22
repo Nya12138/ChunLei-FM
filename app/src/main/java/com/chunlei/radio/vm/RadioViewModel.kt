@@ -186,8 +186,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *  - 换台才清空旧节目（同台重播不清，避免闪现）；代次 epgSeq 防止被取消的旧协程回写
      *  - 失败/空结果由 YunTingApi 缓存与旧值回退兜底；按下一个节目边界对齐下一次刷新（15s~5min）
      */
-    private fun refreshNowProgram(st: Station) {
-        if (epgJob?.isActive == true && epgStationId == st.id) return
+    private fun activeIdForEpg(): String? = currentStation?.id ?: pendingMediaStation?.id
+
+    private fun programExpired(): Boolean {
+        val end = _ui.value.nowProgEnd
+        if (end !in 1..2879) return false
+        val c = java.util.Calendar.getInstance()
+        val mins = c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+        return end <= mins
+    }
+
+    private fun refreshNowProgram(st: Station, force: Boolean = false) {
+        if (!force && epgJob?.isActive == true && epgStationId == st.id) return
         val changedStation = epgStationId.isNotEmpty() && epgStationId != st.id
         epgJob?.cancel()
         epgStationId = st.id
@@ -199,7 +209,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         epgJob = viewModelScope.launch {
             val dayFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             while (isActive) {
-                if (currentStation?.id != st.id) return@launch
+                if (activeIdForEpg() != st.id) return@launch
                 val today = dayFmt.format(java.util.Date())
                 val days = try {
                     YunTingApi.epgFor(st.name, st.id, today)
@@ -208,13 +218,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (_: Throwable) {
                     emptyList()
                 }
-                if (mySeq != epgSeq || currentStation?.id != st.id) return@launch
+                if (mySeq != epgSeq || activeIdForEpg() != st.id) return@launch
                 val cal = java.util.Calendar.getInstance()
                 val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
                 val cur = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull { mins >= it.startMin && mins < it.endMin }
                 val newName = cur?.name ?: ""
                 val newTime = cur?.let { "${it.startText}–${it.endText}" } ?: ""
-                if (mySeq == epgSeq && currentStation?.id == st.id) {
+                if (mySeq == epgSeq && activeIdForEpg() == st.id) {
                     _ui.update {
                         if (it.nowProgram == newName && it.nowProgramTime == newTime) it
                         else it.copy(
@@ -694,6 +704,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     if (activeId.isNotBlank() && activeId != currentStation?.id) {
                         station(activeId)?.let { st ->
                             currentStation = st
+                            if (pendingMediaStation?.id == st.id) pendingMediaStation = null
                             store.last = st.id
                             store.save()
                             refresh()
@@ -701,7 +712,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     currentStation?.let { runCatching { refreshNowProgram(it) } }
                     // ViewModel 重建时目录可能还未加载完：先用播放项 id + 标题构造临时台立即拉节目
-                    if (activeId.isNotBlank() && station(activeId) == null && pendingMediaStation?.id != activeId) {
+                    // 仅当 currentStation 为空或就是这个 id 时才做，避免把旧台节目清空又没新数据
+                    if (activeId.isNotBlank() && (currentStation == null || currentStation?.id == activeId) &&
+                        station(activeId) == null && pendingMediaStation?.id != activeId) {
                         val title = c.currentMediaItem?.mediaMetadata?.title?.toString().orEmpty().trim()
                         if (title.isNotEmpty()) {
                             val stub = Station(id = activeId, name = title, prov = "cn", city = "", cat = "", url = "")
@@ -744,7 +757,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 Player.STATE_READY -> {
                     android.util.Log.e("PlaySrc", "state=READY url=" + (cands.getOrNull(candIdx) ?: "").take(90))
-                    currentStation?.let { runCatching { refreshNowProgram(it) } }
+                    currentStation?.let { runCatching { refreshNowProgram(it, force = programExpired()) } }
                     watchdog?.cancel()
                     bufferWatch?.cancel()
                     resetRetry()
@@ -1617,10 +1630,10 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun onAppForeground() {
         appInBackground = false
         PlaybackService.cancelIslandNudge()
-        // 保底：从原子岛/通知栏回前台后，若节目丢失（如 ViewModel 重建、转换期间）重拉一次
-        currentStation?.let { st ->
-            if (_ui.value.nowProgram.isBlank() || _ui.value.nowProgramTime.isBlank()) {
-                runCatching { refreshNowProgram(st) }
+        // 保底：从原子岛/通知栏回前台后，若节目丢失/已过节目结束点（后台/暂停降频期间）则强制重拉
+        (currentStation ?: pendingMediaStation)?.let { st ->
+            if (_ui.value.nowProgram.isBlank() || _ui.value.nowProgramTime.isBlank() || programExpired()) {
+                runCatching { refreshNowProgram(st, force = true) }
             }
         }
     }
@@ -1701,6 +1714,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         epgJob?.cancel()
         epgSeq++
         epgStationId = ""
+        pendingMediaStation = null
         PlaybackService.updateProgramText(null)
         resetRetry()
         runCatching { controller?.stop() }
@@ -2879,6 +2893,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         // 服务可能还在后台播：不清会话层节目文本（仅停播/换台时清）
         epgJob?.cancel()
         epgSeq++
+        pendingMediaStation = null
         if (netRegistered) {
             runCatching {
                 val cm = application.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager

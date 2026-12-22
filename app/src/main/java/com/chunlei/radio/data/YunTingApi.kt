@@ -269,8 +269,9 @@ object YunTingApi {
         if (parts.size < 2) return -1
         val h = parts[0].toIntOrNull() ?: return -1
         val m = parts[1].toIntOrNull() ?: return -1
+        if (h < 0 || m !in 0..59) return -1
         if (h >= 24) return 1440
-        return (h * 60 + m).coerceIn(0, 1439)
+        return h * 60 + m
     }
 
     private fun normalizeDate(d: String): String = if (d.length >= 10) d.take(10) else d
