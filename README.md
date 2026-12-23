@@ -4,8 +4,8 @@
 
 ## 下载
 
-- **最新版本**：[v1.24.0 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
-- **直链 APK**：[ChunLei-radio-1.24.0.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.24.0/ChunLei-radio-1.24.0.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
+- **最新版本**：[v1.24.1 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
+- **直链 APK**：[ChunLei-radio-1.24.1.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.24.1/ChunLei-radio-1.24.1.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
 - 历史版本与版本说明见 [Releases](https://github.com/Nya12138/ChunLei-FM/releases)，完整变更记录见 [更新日志.md](更新日志.md)
 
 - **国内在线目录**：云听签名网关（32 省并发抓取去重 1228 台，含地市台）+ radio.m3u 699 台首屏保底 + 喜马拉雅直播 516 台；三源 24h 磁盘缓存，过期自动重拉，失败回退缓存不影响收藏台；云听/喜马拉雅台标与节目单随取随显
@@ -22,7 +22,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.24.0（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.24.1（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
