@@ -485,6 +485,7 @@ private fun CarCardRow(
         contentPadding = PaddingValues(end = 10.dp),
     ) {
         itemsIndexed(list, key = { _, st -> st.id }) { i, st ->
+            LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
             CarStationCard(
                 theme = theme, st = st, provNameMap = provNameMap,
                 isCurrent = state.current?.id == st.id,
@@ -675,6 +676,7 @@ private fun CarChinaPage(
             contentPadding = PaddingValues(bottom = 8.dp),
         ) {
             items(shown, key = { it.id }) { st ->
+                LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
                 CarStationRow(
                     theme, st, provNameMap,
                     state.current?.id == st.id,
@@ -714,6 +716,7 @@ private fun CarFavPage(
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(favs, key = { it.id }) { st ->
+                    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
                     CarStationRow(
                         theme, st, provNameMap,
                         state.current?.id == st.id,
@@ -755,6 +758,7 @@ private fun CarCustomPage(
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(customs, key = { it.id }) { st ->
+                    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
                     CarStationRow(
                         theme, st, provNameMap, state.current?.id == st.id,
                         state.playback == Playback.PLAYING && state.current?.id == st.id,
@@ -912,12 +916,12 @@ private fun CarStationCard(
             )
             Spacer(Modifier.height(3.dp))
             val statusText = when {
-                isCurrent && program.isNotBlank() -> "♪ $program"
+                program.isNotBlank() -> "♪ $program"
                 isCurrent && playing -> "正在播放"
                 else -> "点击播放"
             }
             val statusColor = when {
-                isCurrent && program.isNotBlank() -> if (playing) theme.accent2 else theme.accent
+                program.isNotBlank() -> if (isCurrent && playing) theme.accent2 else if (isCurrent) theme.accent else theme.muted
                 isCurrent && playing -> theme.accent2
                 else -> theme.muted
             }
@@ -948,10 +952,11 @@ private fun CarStationRow(
     val shape = RoundedCornerShape(theme.cardRadius - 4.dp)
     val freq = StationFmt.freqText(st)
     val meta = "${Cats.label(st.cat)} · ${st.city.ifBlank { provNameMap[st.prov] ?: "" }}${if (freq.isNotBlank()) " · ${st.freq}" else ""}"
-    val showProgram = active && program.isNotBlank()
-    val sub = if (showProgram) "♪ $program" else meta
+    val showProgram = program.isNotBlank()
+    val replaceMeta = active && showProgram // 当前台：第二行改显节目；非当前台保留 meta 并追加节目行
+    val sub = if (replaceMeta) "♪ $program" else meta
     Row(
-        Modifier.fillMaxWidth().height(50.dp).clip(shape)
+        Modifier.fillMaxWidth().height(if (!active && showProgram) 60.dp else 50.dp).clip(shape)
             .background(if (active) theme.rowPlayingBg ?: theme.chipBg else theme.cardBg)
             .then(if (theme.isSignal) Modifier.border(1.dp, theme.ink.copy(alpha = 0.18f), shape) else Modifier)
             .clickable { onClick() }.padding(horizontal = 12.dp),
@@ -972,12 +977,21 @@ private fun CarStationRow(
             Text(
                 sub,
                 color = when {
-                    showProgram -> if (theme.isSignal) (theme.rowPlayingInk?.copy(alpha = 0.85f) ?: theme.accent) else theme.accent
+                    replaceMeta && theme.isSignal -> (theme.rowPlayingInk?.copy(alpha = 0.85f) ?: theme.accent)
+                    replaceMeta -> theme.accent
                     active && theme.isSignal -> (theme.rowPlayingInk?.copy(alpha = 0.7f) ?: theme.muted)
                     else -> theme.muted
                 },
                 fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
+            if (!active && showProgram) {
+                Text(
+                    "♪ $program",
+                    color = theme.accent,
+                    fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (active && playing) {
             Text("播放中", color = theme.accent2, fontSize = 10.sp, fontWeight = FontWeight.Bold)

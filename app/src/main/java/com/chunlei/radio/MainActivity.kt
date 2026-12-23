@@ -74,6 +74,7 @@ import com.chunlei.radio.ui.CarModeRoot
 import com.chunlei.radio.ui.ConfirmSheet
 import com.chunlei.radio.ui.CustomPage
 import com.chunlei.radio.ui.DeadSheet
+import com.chunlei.radio.ui.ProgramClock
 import com.chunlei.radio.ui.EditorSheet
 import com.chunlei.radio.ui.ExportSheet
 import com.chunlei.radio.ui.FreqSheet
@@ -139,6 +140,7 @@ class MainActivity : ComponentActivity() {
                 }
                 val spectrum = rememberLiveSpectrum(active = state.playback == Playback.PLAYING && resumed)
                 CompositionLocalProvider(LocalAppTheme provides theme, LocalSpectrum provides spectrum) {
+                    ProgramClock.Ticker() // 30s 节拍刷新今天/当前分钟：列表节目过期/跨午夜显示自动重组
                     AppRoot(vm)
                 }
             }

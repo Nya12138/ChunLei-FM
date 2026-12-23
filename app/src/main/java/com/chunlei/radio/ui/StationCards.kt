@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +80,7 @@ fun StationCardsRow(
 private fun StationCard(theme: AppTheme, state: UiState, vm: RadioViewModel, st: Station, index: Int, onClick: () -> Unit) {
     val cur = state.current?.id == st.id
     val active = isCurrentRow(state, st)
+    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
     val live = cur && state.playback == Playback.PLAYING
     val band = StationFmt.bandOf(st)
     val freq = StationFmt.freqText(st)

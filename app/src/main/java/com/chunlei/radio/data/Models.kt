@@ -56,6 +56,21 @@ data class GeoLoc(
     val at: Long = 0L,
 )
 
+/** 电台当前节目缓存（列表/卡片/车机显示用；按电台 id 缓存，点击该台时才刷新） */
+data class ProgInfo(
+    val name: String = "",
+    val time: String = "",
+    val startMin: Int = -1,
+    val endMin: Int = -1,
+    /** 节目所属日期 yyyy-MM-dd（跨日/过期缓存不作为“当前节目”显示） */
+    val date: String = "",
+    val at: Long = 0L,
+) {
+    /** 内容是否相同（忽略抓取时间 at，用于避免轮询/重复发布引起的无效落盘与全量重组） */
+    fun sameContent(o: ProgInfo): Boolean =
+        name == o.name && time == o.time && startMin == o.startMin && endMin == o.endMin && date == o.date
+}
+
 /** 失效记录 */
 data class DeadInfo(val at: Long, val url: String = "", val note: String = "")
 

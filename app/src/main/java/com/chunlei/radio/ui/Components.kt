@@ -37,8 +37,11 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -589,14 +592,69 @@ fun tileBrush(theme: AppTheme, seed: Int): Brush {
     return Brush.linearGradient(g, start = Offset(0f, 0f), end = Offset(140f, 140f))
 }
 
-/** 当前播放台的节目行文本（节目名 · 起止时间）；非当前台、未播放/出错或暂无节目返回空串 */
+/**
+ * 全局“今天/当前分钟”时钟（Compose State，30 秒刷新一次）：
+ * 列表里的节目时段判断读取它，页面停留跨节目边界/跨午夜时会自动重组更新显示（不需要整页数据刷新）。
+ */
+object ProgramClock {
+    var nowMin by mutableIntStateOf(
+        java.util.Calendar.getInstance().let { it.get(java.util.Calendar.HOUR_OF_DAY) * 60 + it.get(java.util.Calendar.MINUTE) }
+    )
+        private set
+    var today by mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()))
+        private set
+
+    fun refresh() {
+        val cal = java.util.Calendar.getInstance()
+        nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+        val t = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
+        if (t != today) today = t
+    }
+
+    /** 在界面根部调用一次即可（手机/车机共用） */
+    @Composable
+    fun Ticker() {
+        LaunchedEffect(Unit) {
+            while (true) {
+                refresh()
+                delay(30_000)
+            }
+        }
+    }
+}
+
+/** 当前播放台的节目行文本（节目名 · 起止时间）；非当前台读本台节目缓存（过期/跨日隐藏）；无节目返回空串 */
 fun programLineOf(state: UiState, st: Station, pausedPrefix: Boolean = false): String {
-    if (state.current?.id != st.id) return ""
-    if (state.playback == Playback.IDLE || state.playback == Playback.ERROR) return ""
-    if (state.nowProgram.isBlank()) return ""
-    val t = if (state.nowProgramTime.isNotBlank()) " · ${state.nowProgramTime}" else ""
-    val prefix = if (pausedPrefix && state.playback == Playback.PAUSED) "已暂停 · " else ""
-    return prefix + state.nowProgram + t
+    val id = st.id
+    val cur = state.current?.id == id
+    if (cur) {
+        if (state.playback == Playback.IDLE || state.playback == Playback.ERROR) return ""
+        if (state.nowProgram.isNotBlank()) {
+            val t = if (state.nowProgramTime.isNotBlank()) " · ${state.nowProgramTime}" else ""
+            val prefix = if (pausedPrefix && state.playback == Playback.PAUSED) "已暂停 · " else ""
+            return prefix + state.nowProgram + t
+        }
+        // 当前台但实时节目为空（加载中/暂停）：回退本台缓存
+    }
+    // 非当前台 / 回退：读本台节目缓存（懒加载+缓存，仅点击该台才刷新）
+    val info = state.programs[id] ?: return ""
+    if (info.name.isBlank()) return ""
+    if (info.startMin < 0 || info.endMin <= info.startMin) return ""
+    val now = ProgramClock.nowMin
+    val today = ProgramClock.today
+    val yest = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        .format(java.util.Date(System.currentTimeMillis() - 24 * 3600_000L))
+    // 今天抓取的节目按今天时刻直接比较；昨天抓取且跨午夜（end>1440）仍在次日凌晨时段时补 1440 回看
+    val fromYesterday = info.date == yest && info.endMin > 1440 && now < info.endMin - 1440
+    if (info.date != today && !fromYesterday) return ""
+    val eff = if (fromYesterday) now + 1440 else now
+    if (eff < info.startMin || eff >= info.endMin) return ""
+    val pre = if (cur && pausedPrefix && state.playback == Playback.PAUSED) "已暂停 · " else ""
+    if (cur) {
+        val t = if (info.time.isNotBlank()) " · ${info.time}" else ""
+        return pre + info.name + t
+    }
+    return info.name
 }
 
 @Composable
