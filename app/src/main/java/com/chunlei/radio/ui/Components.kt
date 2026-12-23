@@ -73,6 +73,8 @@ import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.theme.AppThemes
 import com.chunlei.radio.theme.ThemeId
+import com.chunlei.radio.vm.Playback
+import com.chunlei.radio.vm.UiState
 import kotlin.math.abs
 import kotlin.math.sin
 
@@ -587,6 +589,16 @@ fun tileBrush(theme: AppTheme, seed: Int): Brush {
     return Brush.linearGradient(g, start = Offset(0f, 0f), end = Offset(140f, 140f))
 }
 
+/** 当前播放台的节目行文本（节目名 · 起止时间）；非当前台、未播放/出错或暂无节目返回空串 */
+fun programLineOf(state: UiState, st: Station, pausedPrefix: Boolean = false): String {
+    if (state.current?.id != st.id) return ""
+    if (state.playback == Playback.IDLE || state.playback == Playback.ERROR) return ""
+    if (state.nowProgram.isBlank()) return ""
+    val t = if (state.nowProgramTime.isNotBlank()) " · ${state.nowProgramTime}" else ""
+    val prefix = if (pausedPrefix && state.playback == Playback.PAUSED) "已暂停 · " else ""
+    return prefix + state.nowProgram + t
+}
+
 @Composable
 fun StationRowThemed(
     theme: AppTheme,
@@ -600,6 +612,8 @@ fun StationRowThemed(
     onMore: () -> Unit,
     modifier: Modifier = Modifier,
     tags: List<Pair<String, Color>> = emptyList(),
+    /** 当前播放台正在播出的节目（节目名 · 时间），空串不显示 */
+    program: String = "",
 ) {
     val freq = StationFmt.tagOf(st).takeIf { it.isNotEmpty() }
     when (theme.id) {
@@ -637,6 +651,13 @@ fun StationRowThemed(
                         Text(meta, color = theme.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                         tags.forEach { (t, c) -> MiniTag(t, c) }
                     }
+                    if (program.isNotBlank()) {
+                        Text(
+                            "♪ $program", color = if (playing) theme.accent2 else theme.muted,
+                            fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
                 }
                 IconBtn(GlyphKind.HEART, if (fav) theme.accent else Color(0xFF5E6878), size = 32.dp, iconSize = 17.dp, filled = fav, onClick = onFav)
                 IconBtn(GlyphKind.MORE, Color(0xFF5E6878), size = 30.dp, iconSize = 18.dp, onClick = onMore)
@@ -664,6 +685,13 @@ fun StationRowThemed(
                         tags.forEach { (t, c) -> Spacer(Modifier.width(4.dp)); MiniTag(t, c) }
                     }
                     Text(meta, color = theme.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    if (program.isNotBlank()) {
+                        Text(
+                            "♪ $program", color = theme.accent,
+                            fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
                 }
                 if (freq != null) {
                     Text(
@@ -700,6 +728,13 @@ fun StationRowThemed(
                         tags.forEach { (t, c) -> Spacer(Modifier.width(4.dp)); MiniTag(t, c, onDark = playing) }
                     }
                     Text(meta, color = if (playing) Color(0xFFC9C3B2) else theme.muted, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    if (program.isNotBlank()) {
+                        Text(
+                            "♪ $program", color = if (playing) theme.highlight else theme.accent,
+                            fontSize = 10.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
                 }
                 if (freq != null) {
                     Text(
@@ -742,6 +777,13 @@ fun StationRowThemed(
                         tags.forEach { (t, c) -> Spacer(Modifier.width(4.dp)); MiniTag(t, c) }
                     }
                     Text(meta, color = theme.muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                    if (program.isNotBlank()) {
+                        Text(
+                            "♪ $program", color = theme.accent,
+                            fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 1.dp),
+                        )
+                    }
                 }
                 if (freq != null) {
                     Text(freq, color = theme.inkSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(end = 2.dp))

@@ -85,7 +85,9 @@ private fun StationCard(theme: AppTheme, state: UiState, vm: RadioViewModel, st:
     val hasFreq = freq.isNotEmpty()
     val name = st.name
     val shortMeta = "${Cats.label(st.cat)} · ${st.city.ifBlank { vm.provName(st.prov) }}"
+    val prog = programLineOf(state, st, pausedPrefix = true)
     val status = when {
+        prog.isNotBlank() -> prog
         live -> "正在播放 · 信号良好"
         cur && state.playback == Playback.LOADING -> state.playbackNote.ifEmpty { "缓冲中…" }
         cur && state.playback == Playback.PAUSED -> "已暂停"

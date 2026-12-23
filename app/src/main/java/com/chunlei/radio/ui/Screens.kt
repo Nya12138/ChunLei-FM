@@ -141,6 +141,7 @@ fun StationListItem(
         onMore = { onMore(st) },
         modifier = outer,
         tags = tagsOf(st, state),
+        program = programLineOf(state, st),
     )
 }
 

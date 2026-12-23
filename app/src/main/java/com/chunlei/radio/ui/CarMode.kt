@@ -490,6 +490,7 @@ private fun CarCardRow(
                 isCurrent = state.current?.id == st.id,
                 playing = state.playback == Playback.PLAYING && state.current?.id == st.id,
                 seed = i, fill = true,
+                program = programLineOf(state, st, pausedPrefix = true),
                 onClick = { vm.play(st, list) },
             )
         }
@@ -678,6 +679,7 @@ private fun CarChinaPage(
                     theme, st, provNameMap,
                     state.current?.id == st.id,
                     state.playback == Playback.PLAYING && state.current?.id == st.id,
+                    programLineOf(state, st, pausedPrefix = true),
                 ) { vm.play(st, allList) }
             }
             if (hasMore) {
@@ -716,6 +718,7 @@ private fun CarFavPage(
                         theme, st, provNameMap,
                         state.current?.id == st.id,
                         state.playback == Playback.PLAYING && state.current?.id == st.id,
+                        programLineOf(state, st, pausedPrefix = true),
                     ) { vm.play(st, favs) }
                 }
             }
@@ -755,6 +758,7 @@ private fun CarCustomPage(
                     CarStationRow(
                         theme, st, provNameMap, state.current?.id == st.id,
                         state.playback == Playback.PLAYING && state.current?.id == st.id,
+                        programLineOf(state, st, pausedPrefix = true),
                     ) { vm.play(st, customs) }
                 }
             }
@@ -856,6 +860,7 @@ private fun CarStationCard(
     playing: Boolean,
     seed: Int,
     fill: Boolean = false,
+    program: String = "",
     onClick: () -> Unit,
 ) {
     val freq = StationFmt.freqText(st)
@@ -906,13 +911,24 @@ private fun CarStationCard(
                 bars = 16, live = isCurrent && playing, seed = seed + 2,
             )
             Spacer(Modifier.height(3.dp))
+            val statusText = when {
+                isCurrent && program.isNotBlank() -> "♪ $program"
+                isCurrent && playing -> "正在播放"
+                else -> "点击播放"
+            }
+            val statusColor = when {
+                isCurrent && program.isNotBlank() -> if (playing) theme.accent2 else theme.accent
+                isCurrent && playing -> theme.accent2
+                else -> theme.muted
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(4.dp).clip(CircleShape).background(if (isCurrent && playing) theme.accent2 else theme.muted))
                 Spacer(Modifier.width(4.dp))
                 Text(
-                    if (isCurrent && playing) "正在播放" else "点击播放",
-                    color = if (isCurrent && playing) theme.accent2 else theme.muted,
-                    fontSize = 9.sp, maxLines = 1,
+                    statusText,
+                    color = statusColor,
+                    fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -926,11 +942,14 @@ private fun CarStationRow(
     provNameMap: Map<String, String>,
     active: Boolean,
     playing: Boolean,
+    program: String = "",
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(theme.cardRadius - 4.dp)
     val freq = StationFmt.freqText(st)
     val meta = "${Cats.label(st.cat)} · ${st.city.ifBlank { provNameMap[st.prov] ?: "" }}${if (freq.isNotBlank()) " · ${st.freq}" else ""}"
+    val showProgram = active && program.isNotBlank()
+    val sub = if (showProgram) "♪ $program" else meta
     Row(
         Modifier.fillMaxWidth().height(50.dp).clip(shape)
             .background(if (active) theme.rowPlayingBg ?: theme.chipBg else theme.cardBg)
@@ -951,8 +970,12 @@ private fun CarStationRow(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             Text(
-                meta,
-                color = if (active && theme.isSignal) (theme.rowPlayingInk?.copy(alpha = 0.7f) ?: theme.muted) else theme.muted,
+                sub,
+                color = when {
+                    showProgram -> if (theme.isSignal) (theme.rowPlayingInk?.copy(alpha = 0.85f) ?: theme.accent) else theme.accent
+                    active && theme.isSignal -> (theme.rowPlayingInk?.copy(alpha = 0.7f) ?: theme.muted)
+                    else -> theme.muted
+                },
                 fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
