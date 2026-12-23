@@ -485,7 +485,7 @@ private fun CarCardRow(
         contentPadding = PaddingValues(end = 10.dp),
     ) {
         itemsIndexed(list, key = { _, st -> st.id }) { i, st ->
-            LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
+            LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
             CarStationCard(
                 theme = theme, st = st, provNameMap = provNameMap,
                 isCurrent = state.current?.id == st.id,
@@ -676,7 +676,7 @@ private fun CarChinaPage(
             contentPadding = PaddingValues(bottom = 8.dp),
         ) {
             items(shown, key = { it.id }) { st ->
-                LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
+                LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
                 CarStationRow(
                     theme, st, provNameMap,
                     state.current?.id == st.id,
@@ -716,7 +716,7 @@ private fun CarFavPage(
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(favs, key = { it.id }) { st ->
-                    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
+                    LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
                     CarStationRow(
                         theme, st, provNameMap,
                         state.current?.id == st.id,
@@ -758,7 +758,7 @@ private fun CarCustomPage(
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 items(customs, key = { it.id }) { st ->
-                    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
+                    LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
                     CarStationRow(
                         theme, st, provNameMap, state.current?.id == st.id,
                         state.playback == Playback.PLAYING && state.current?.id == st.id,

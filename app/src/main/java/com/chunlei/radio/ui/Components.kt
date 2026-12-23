@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.chunlei.radio.data.ProgramCache
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.theme.AppTheme
@@ -603,12 +604,30 @@ object ProgramClock {
         private set
     var today by mutableStateOf(java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()))
         private set
+    var yesterday by mutableStateOf(dateMinus(1))
+        private set
+    /** 0=工作日（周一~周五）/1=周六/2=周日；用于选对应类型的节目表缓存 */
+    var dayType by mutableIntStateOf(ProgramCache.dayTypeOf(today))
+        private set
+    var yestDayType by mutableIntStateOf(ProgramCache.dayTypeOf(yesterday))
+        private set
+
+    private fun dateMinus(days: Int): String = runCatching {
+        val cal = java.util.Calendar.getInstance()
+        cal.add(java.util.Calendar.DAY_OF_YEAR, -days)
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(cal.time)
+    }.getOrDefault("")
 
     fun refresh() {
         val cal = java.util.Calendar.getInstance()
         nowMin = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
         val t = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-        if (t != today) today = t
+        if (t != today) {
+            today = t
+            dayType = ProgramCache.dayTypeOf(t)
+            yesterday = dateMinus(1)
+            yestDayType = ProgramCache.dayTypeOf(yesterday)
+        }
     }
 
     /** 在界面根部调用一次即可（手机/车机共用） */
@@ -623,9 +642,15 @@ object ProgramClock {
     }
 }
 
-/** 当前播放台的节目行文本（节目名 · 起止时间）；非当前台读本台节目缓存（过期/跨日隐藏）；无节目返回空串 */
+/**
+ * 节目行文本：仅云听有节目表的源参与「节目表缓存」；喜马拉雅 xm- 只有“正在播放”时显示实时节目（不走节目表缓存）；
+ * 当前播放台走实时 nowProgram（节目名 · 起止时间；暂停按 pausedPrefix 加前缀）；
+ * 未播放台 / 当前台实时为空时读本台当天（按日子类型）节目表缓存，按当前分钟取节目并带上起止时间；
+ * 跨日/跨日子类型以 ProgramClock.dayType 选表，过期/无节目返回空串。
+ */
 fun programLineOf(state: UiState, st: Station, pausedPrefix: Boolean = false): String {
     val id = st.id
+    val isXm = id.startsWith("xm-") || st.src == "ximalaya"
     val cur = state.current?.id == id
     if (cur) {
         if (state.playback == Playback.IDLE || state.playback == Playback.ERROR) return ""
@@ -634,27 +659,34 @@ fun programLineOf(state: UiState, st: Station, pausedPrefix: Boolean = false): S
             val prefix = if (pausedPrefix && state.playback == Playback.PAUSED) "已暂停 · " else ""
             return prefix + state.nowProgram + t
         }
-        // 当前台但实时节目为空（加载中/暂停）：回退本台缓存
+        // 喜马拉雅没有全天节目表：当前台实时为空时没有缓存可回退
+        if (isXm) return ""
     }
-    // 非当前台 / 回退：读本台节目缓存（懒加载+缓存，仅点击该台才刷新）
-    val info = state.programs[id] ?: return ""
-    if (info.name.isBlank()) return ""
-    if (info.startMin < 0 || info.endMin <= info.startMin) return ""
-    val now = ProgramClock.nowMin
-    val today = ProgramClock.today
-    val yest = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-        .format(java.util.Date(System.currentTimeMillis() - 24 * 3600_000L))
-    // 今天抓取的节目按今天时刻直接比较；昨天抓取且跨午夜（end>1440）仍在次日凌晨时段时补 1440 回看
-    val fromYesterday = info.date == yest && info.endMin > 1440 && now < info.endMin - 1440
-    if (info.date != today && !fromYesterday) return ""
-    val eff = if (fromYesterday) now + 1440 else now
-    if (eff < info.startMin || eff >= info.endMin) return ""
+    // 非播放的喜马拉雅台不显示（也不参与节目表缓存）
+    if (isXm) return ""
+    // 节目表缓存：key = 电台 id | 日子类型（0 工作日 / 1 周六 / 2 周日）
+    val dt = ProgramClock.dayType
     val pre = if (cur && pausedPrefix && state.playback == Playback.PAUSED) "已暂停 · " else ""
-    if (cur) {
-        val t = if (info.time.isNotBlank()) " · ${info.time}" else ""
-        return pre + info.name + t
+    fun fmt(slot: com.chunlei.radio.data.ProgSlot): String {
+        val time = if (slot.startText.isNotBlank() || slot.endText.isNotBlank()) " · ${slot.startText}–${slot.endText}" else ""
+        return pre + slot.name + time
     }
-    return info.name
+    // 今天（按日期缓存，昨天表保留供跨午夜回退）的有效表：仅当天表才展示
+    val sched = state.schedules[id + "|" + ProgramClock.today]
+    if (sched != null && sched.dayType == dt && ProgramCache.isFresh(sched, ProgramClock.today, dt)) {
+        val slot = ProgramCache.slotAt(sched, ProgramClock.nowMin)
+        if (slot != null) return fmt(slot)
+    }
+    // 跨午夜回退：昨天有效表里 end>1440 且现在仍覆盖的节目（如 23:00–01:00 的 00:00–01:00 段）
+    val ys = state.schedules[id + "|" + ProgramClock.yesterday]
+    if (ys != null && ys.dayType == ProgramClock.yestDayType &&
+        ProgramCache.isFresh(ys, ProgramClock.yesterday, ProgramClock.yestDayType)
+    ) {
+        val eff = ProgramClock.nowMin + 1440
+        val slot = ys.slots.firstOrNull { it.endMin > 1440 && eff >= it.startMin && eff < it.endMin }
+        if (slot != null) return fmt(slot)
+    }
+    return ""
 }
 
 @Composable

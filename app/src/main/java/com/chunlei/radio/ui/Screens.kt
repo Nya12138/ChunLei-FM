@@ -132,7 +132,7 @@ fun StationListItem(
     onPlay: ((Station) -> Unit)? = null,
 ) {
     val outer = if (theme.isInk) modifier.padding(horizontal = 6.dp) else modifier.padding(horizontal = 16.dp, vertical = 3.dp)
-    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
+    LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
     StationRowThemed(
         theme = theme, st = st, index = index,
         playing = isCurrentRow(state, st), fav = st.id in state.favs,

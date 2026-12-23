@@ -56,19 +56,30 @@ data class GeoLoc(
     val at: Long = 0L,
 )
 
-/** 电台当前节目缓存（列表/卡片/车机显示用；按电台 id 缓存，点击该台时才刷新） */
-data class ProgInfo(
-    val name: String = "",
-    val time: String = "",
-    val startMin: Int = -1,
-    val endMin: Int = -1,
-    /** 节目所属日期 yyyy-MM-dd（跨日/过期缓存不作为“当前节目”显示） */
-    val date: String = "",
-    val at: Long = 0L,
+/** 节目单里的单个节目（分钟自 00:00 起算；endMin 可为 1440 或跨午夜 >1440） */
+data class ProgSlot(
+    val name: String,
+    val startMin: Int,
+    val endMin: Int,
+    val startText: String,
+    val endText: String,
+)
+
+/**
+ * 某电台某一类日子的全天节目表缓存（列表/方形卡片/车机显示用）：
+ *  - dayType：0=工作日（周一~周五），1=周六，2=周日（不同日子类型节目表内容可能不同；按抓取日期 date 分别缓存）
+ *  - 当天有效：每天第一次冷启动进入列表可见时刷新一次，当天内复用；点击/切换该台时强制刷新一次（昨天表保留供跨午夜回退）
+ *  - date 为抓取当天日期；at 为抓取时间戳（仅云听有节目表的源使用，喜马拉雅不参与本缓存/列表显示）
+ */
+data class StationSchedule(
+    val dayType: Int,
+    val date: String,
+    val at: Long,
+    val slots: List<ProgSlot> = emptyList(),
 ) {
-    /** 内容是否相同（忽略抓取时间 at，用于避免轮询/重复发布引起的无效落盘与全量重组） */
-    fun sameContent(o: ProgInfo): Boolean =
-        name == o.name && time == o.time && startMin == o.startMin && endMin == o.endMin && date == o.date
+    /** 内容是否相同（忽略抓取时间 at，避免轮询重复写盘/发布） */
+    fun sameContent(o: StationSchedule): Boolean =
+        dayType == o.dayType && date == o.date && slots == o.slots
 }
 
 /** 失效记录 */

@@ -32,9 +32,10 @@ import com.chunlei.radio.data.HomeChips
 import com.chunlei.radio.data.GlobalStation
 import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
-import com.chunlei.radio.data.ProgInfo
+import com.chunlei.radio.data.ProgSlot
 import com.chunlei.radio.data.ProgramCache
 import com.chunlei.radio.data.Province
+import com.chunlei.radio.data.StationSchedule
 import com.chunlei.radio.data.RadioDb
 import com.chunlei.radio.data.RadioPlaylistsM3u
 import com.chunlei.radio.data.RadioBrowserApi
@@ -154,8 +155,8 @@ data class UiState(
     /** 当前节目起止分钟（自 00:00 算，-1 表示无）供进度条使用 */
     val nowProgStart: Int = -1,
     val nowProgEnd: Int = -1,
-    /** 各电台的当前节目缓存（列表/方形卡片/车机显示用；懒加载 + 点击该台才刷新） */
-    val programs: Map<String, ProgInfo> = emptyMap(),
+    /** 各电台的节目表缓存（key = "台id|日子类型"；每天第一次冷启动刷新一次、点击/切台强制刷新） */
+    val schedules: Map<String, StationSchedule> = emptyMap(),
     /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
@@ -315,47 +316,74 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val cal = java.util.Calendar.getInstance()
                 val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
                 // 今天节目单按今天时刻直接匹配（不做午夜回看：00:30 时今天列表里 23:00–01:00 的是“今晚”那档，不是当前）
-                val cur = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull {
-                    mins >= it.startMin && mins < it.endMin
+                // 例外：喜马拉雅详情返回的就是“此刻正在播的节目”（可能 23:00–01:00 跨午夜），需兼容 end>1440 的当前段
+                val isXmNow = st.id.startsWith("xm-")
+                var cur = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull {
+                    (mins >= it.startMin && mins < it.endMin) ||
+                        (isXmNow && it.endMin > 1440 && mins + 1440 >= it.startMin && mins + 1440 < it.endMin)
+                }
+                // 跨午夜回退：今天表无命中时，查昨天有效表里 end>1440 且现在仍覆盖的节目（如 23:00–01:00；喜马拉雅不参与本地节目表）
+                if (cur == null && !st.id.startsWith("xm-")) {
+                    val yCal = java.util.Calendar.getInstance()
+                    yCal.add(java.util.Calendar.DAY_OF_YEAR, -1)
+                    val yest = dayFmt.format(yCal.time)
+                    val ydt = ProgramCache.dayTypeOf(yest)
+                    val ys = ProgramCache.get(st.id, yest)
+                    if (ys != null && ProgramCache.isFresh(ys, yest, ydt)) {
+                        val slot = ys.slots.firstOrNull {
+                            it.endMin > 1440 && mins + 1440 >= it.startMin && mins + 1440 < it.endMin
+                        }
+                        if (slot != null) {
+                            cur = YunTingApi.EpgProgram(slot.name, slot.startMin, slot.endMin, slot.startText, slot.endText)
+                        }
+                    }
                 }
                 val newName = cur?.name ?: ""
                 val newTime = cur?.let { "${it.startText}–${it.endText}" } ?: ""
                 if (mySeq == epgSeq && activeIdForEpg() == st.id) {
-                    val existing = ProgramCache.get(st.id)
-                    val raw = ProgInfo(
-                        name = newName,
-                        time = newTime,
-                        startMin = cur?.startMin ?: -1,
-                        endMin = cur?.endMin ?: -1,
-                        date = today,
-                        at = System.currentTimeMillis(),
-                    )
-                    // 本次结果为空时不覆盖已有有效节目名；旧条目的过期时段会在显示层自动隐藏
-                    val keepOld = newName.isBlank() && existing != null && existing.name.isNotBlank()
-                    val candidate = if (keepOld) existing ?: raw else raw
-                    // 内容未变则复用旧 at，避免播放中每次轮询都落盘 + 触发 UiState.programs 全量复制
-                    val merged = if (existing != null && existing.sameContent(candidate)) existing else candidate
-                    // 无任何缓存且结果为空：不落盘/不发布空占位（下次可见或点击时再试）
-                    val publish: ProgInfo? = if (merged.name.isNotBlank() || existing != null) merged else null
-                    if (publish != null && publish != existing) ProgramCache.put(st.id, publish)
+                    val isXm = st.id.startsWith("xm-")
+                    val dt = ProgramCache.dayTypeOf(today)
+                    val schedKey = st.id + "|" + today
+                    var publishSched: StationSchedule? = null
+                    // 节目表缓存只作用于云听有节目表的源；喜马拉雅仅保留 nowProgram（Hero/通知/当前台列表实时显示用），不写节目表
+                    if (!isXm) {
+                        val dayPrograms = days.firstOrNull { it.date.take(10) == today }?.programs.orEmpty()
+                        val rawSched = StationSchedule(
+                            dayType = dt,
+                            date = today,
+                            at = System.currentTimeMillis(),
+                            slots = dayPrograms.map {
+                                ProgSlot(it.name, it.startMin, it.endMin, it.startText, it.endText)
+                            },
+                        )
+                        val existingSched = ProgramCache.get(st.id, today)
+                        // 本次结果为空时不覆盖已有有效节目表；旧表内容在显示层按时间取当前节目/过期隐藏
+                        val keepOldSched = rawSched.slots.isEmpty() && existingSched != null && existingSched.slots.isNotEmpty()
+                        val candidateSched = if (keepOldSched) existingSched ?: rawSched else rawSched
+                        // 内容未变则复用旧 at，避免播放中每次轮询都落盘 + 触发 UiState.schedules 全量复制
+                        val mergedSched = if (existingSched != null && existingSched.sameContent(candidateSched)) existingSched else candidateSched
+                        // 无任何缓存且结果为空：不落盘/不发布空占位（下次可见或点击时再试）
+                        publishSched = if (mergedSched.slots.isNotEmpty() || existingSched != null) mergedSched else null
+                        if (publishSched != null && publishSched != existingSched) ProgramCache.put(st.id, publishSched)
+                    }
                     _ui.update { s ->
-                        val oldUi = s.programs[st.id]
-                        val newUi: ProgInfo? = when {
-                            publish == null -> oldUi
-                            oldUi != null && oldUi.sameContent(publish) -> oldUi
-                            else -> publish
+                        val oldUi = s.schedules[schedKey]
+                        val newUi: StationSchedule? = when {
+                            publishSched == null -> oldUi
+                            oldUi != null && oldUi.sameContent(publishSched) -> oldUi
+                            else -> publishSched
                         }
-                        val np = if (newUi == oldUi) s.programs else if (newUi == null) s.programs - st.id else s.programs + (st.id to newUi)
+                        val ns = if (newUi == oldUi) s.schedules else if (newUi == null) s.schedules - schedKey else s.schedules + (schedKey to newUi)
                         if (s.nowProgram == newName && s.nowProgramTime == newTime &&
                             s.nowProgStart == (cur?.startMin ?: -1) && s.nowProgEnd == (cur?.endMin ?: -1) &&
-                            np == s.programs
+                            ns == s.schedules
                         ) s
                         else s.copy(
                             nowProgram = newName,
                             nowProgramTime = newTime,
                             nowProgStart = cur?.startMin ?: -1,
                             nowProgEnd = cur?.endMin ?: -1,
-                            programs = np,
+                            schedules = ns,
                         )
                     }
                     PlaybackService.updateProgramText(if (cur != null) "节目：${cur.name} · ${cur.startText}–${cur.endText}" else null)
@@ -373,93 +401,85 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ============================================================ 各台当前节目缓存（列表/卡片/车机）
+    // ============================================================ 各台节目表缓存（列表/卡片/车机；仅云听有节目表的源）
 
     private val programFetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val programFetchLimit = Semaphore(4)
 
     /**
      * 列表 / 方形卡片 / 车机列表进入可见时调用（与台标同样懒加载 + 缓存）：
-     *  - 该台已有缓存（含空结果负缓存）→ 直接发布到 UiState，不联网；
-     *  - 无缓存 → 后台限流（4 路）拉一次当前节目并写入内存+磁盘缓存；之后不再自动按时间刷新；
-     *  - 刷新只发生在用户点击播放该台时（play → refreshNowProgram(force=true)）。
+     *  - 仅云听有节目表的源（yt- 或按台名匹配云听表）；喜马拉雅 xm- 跳过（不缓存节目表；当前台实时由 nowProgram 显示）；
+     *  - 当天已有缓存（date==今天）→ 直接发布到 UiState，不联网；
+     *  - 当天无缓存 → 后台限流（4 路）拉一次当天节目表写入内存+磁盘；失败/取消不写占位，下次可见再试；
+     *  - 当前播放台由 refreshNowProgram（点击强刷/轮询）负责，这里不再并发拉取。
      */
     fun ensureStationProgram(st: Station) {
         val id = st.id
         if (id.isBlank()) return
-        val cached = ProgramCache.get(id)
-        if (cached != null) {
-            if (_ui.value.programs[id] != cached) {
-                _ui.update { if (it.programs[id] == cached) it else it.copy(programs = it.programs + (id to cached)) }
-            }
-            return
+        // 节目表缓存只作用于云听有节目表的源；喜马拉雅不缓存/不显示本列表节目
+        if (id.startsWith("xm-") || st.src == "ximalaya") return
+        val today = ProgramCache.today()
+        val dt = ProgramCache.dayTypeOf(today)
+        val key = id + "|" + today
+        val cached = ProgramCache.get(id, today)
+        // 有效/新鲜判定：当天抓取的表当天有效（每天第一次打开刷新一次）
+        val cachedFresh = cached != null && ProgramCache.isFresh(cached, today, dt)
+        // 有效缓存直接发布显示（过期旧表不展示，避免把上周/昨天的节目当成“当前”）
+        if (cached != null && cachedFresh && _ui.value.schedules[key] != cached) {
+            _ui.update { s -> if (s.schedules[key] == cached) s else s.copy(schedules = s.schedules + (key to cached)) }
         }
-        if (currentStation?.id == id && _ui.value.playback != Playback.IDLE) return // 当前台由 refreshNowProgram 负责
-        if (!programFetching.add(id)) return
+        if (cachedFresh) return
+        // 当前播放台由 refreshNowProgram（含点击强刷/轮询）负责更新其当天表，这里不并发拉取
+        val isCur = currentStation?.id == id && _ui.value.playback != Playback.IDLE
+        if (isCur) return
+        if (!programFetching.add(key)) return
         viewModelScope.launch {
             try {
                 programFetchLimit.withPermit {
-                    val today = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
-                    val info: ProgInfo? = try {
-                        fetchStationProgram(st, today)
+                    val info: StationSchedule? = try {
+                        fetchStationSchedule(st, today, dt)
                     } catch (e: kotlinx.coroutines.CancellationException) {
                         throw e
                     } catch (_: Throwable) {
                         null
                     }
-                    if (info == null) return@withPermit // 请求失败/取消：不写负缓存，下次进入可见再试
+                    if (info == null) return@withPermit // 请求失败/取消：保留旧表（若仍有效由显示层判断），下次可见再试
                     // 若期间用户点击该台（play 强制刷新）已写入更新结果（at 更大），不用旧结果覆盖
-                    val prev = ProgramCache.get(id)
-                    if (info.name.isBlank() && prev == null) return@withPermit // 当天无当前节目：不写空占位，下次可见再试
+                    val prev = ProgramCache.get(id, today)
+                    if (info.slots.isEmpty() && prev == null) return@withPermit // 无数据且无旧表：不写空占位
                     val merged = when {
                         prev == null -> info
                         prev.at > info.at -> prev
                         prev.sameContent(info) -> prev
-                        info.name.isBlank() && prev.name.isNotBlank() -> prev // 空结果不抹掉已有有效节目名
+                        info.slots.isEmpty() && prev.slots.isNotEmpty() -> prev
                         else -> info
                     }
+                    if (merged.slots.isEmpty() && prev == null) return@withPermit
                     if (merged != prev) ProgramCache.put(id, merged)
                     _ui.update { s ->
-                        val oldUi = s.programs[id]
+                        val oldUi = s.schedules[key]
                         val newUi = if (oldUi != null && oldUi.sameContent(merged)) oldUi else merged
-                        if (oldUi == newUi) s else s.copy(programs = s.programs + (id to newUi))
+                        if (oldUi == newUi) s else s.copy(schedules = s.schedules + (key to newUi))
                     }
                 }
             } finally {
-                programFetching.remove(id)
+                programFetching.remove(key)
             }
         }
     }
 
-    /** 拉取某台当前节目（只取当前播出的那一条 + 起止时间/分钟）；网络失败/无数据返回 null 交由调用方决定不缓存 */
-    private suspend fun fetchStationProgram(st: Station, today: String): ProgInfo? {
+    /** 拉取某台当天全天节目表（当天有效；仅云听有节目表的源使用） */
+    private suspend fun fetchStationSchedule(st: Station, today: String, dt: Int): StationSchedule? {
+        if (st.id.startsWith("xm-") || st.src == "ximalaya") return null
         val now = System.currentTimeMillis()
-        if (st.id.startsWith("xm-")) {
-            val np = XimalayaApi.nowProgram(st.id.removePrefix("xm-"), force = false) ?: return null
-            return ProgInfo(
-                name = np.name.orEmpty(),
-                time = "${np.startText}–${np.endText}",
-                startMin = np.startMin,
-                endMin = np.endMin,
-                date = today,
-                at = now,
-            )
-        }
         val days = YunTingApi.epgFor(st.name, st.id, today, force = false)
-        if (days.isEmpty()) return null // 可能网络异常/接口失败：不写负缓存，下次可见再试
-        val cal = java.util.Calendar.getInstance()
-        val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
-        // 今天节目单按今天时刻直接匹配（不做午夜回看：23:00–01:00 的“今晚”档不等于凌晨当前节目）
-        val p = days.firstOrNull { it.date.take(10) == today }?.programs?.firstOrNull {
-            mins >= it.startMin && mins < it.endMin
-        }
-        return ProgInfo(
-            name = p?.name.orEmpty(),
-            time = p?.let { "${it.startText}–${it.endText}" }.orEmpty(),
-            startMin = p?.startMin ?: -1,
-            endMin = p?.endMin ?: -1,
+        if (days.isEmpty()) return null // 可能网络异常/接口失败：不写缓存，下次可见再试
+        val progs = days.firstOrNull { it.date.take(10) == today }?.programs.orEmpty()
+        return StationSchedule(
+            dayType = dt,
             date = today,
             at = now,
+            slots = progs.map { ProgSlot(it.name, it.startMin, it.endMin, it.startText, it.endText) },
         )
     }
 
@@ -1028,7 +1048,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     world = worldLoc,
                     global = st.global,
                     homeChips = store.homeChips.toList(),
-                    programs = ProgramCache.snapshot(),
+                    schedules = ProgramCache.snapshot(),
                 )
             }
         }

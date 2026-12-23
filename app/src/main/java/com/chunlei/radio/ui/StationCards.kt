@@ -80,7 +80,7 @@ fun StationCardsRow(
 private fun StationCard(theme: AppTheme, state: UiState, vm: RadioViewModel, st: Station, index: Int, onClick: () -> Unit) {
     val cur = state.current?.id == st.id
     val active = isCurrentRow(state, st)
-    LaunchedEffect(st.id) { vm.ensureStationProgram(st) }
+    LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
     val live = cur && state.playback == Playback.PLAYING
     val band = StationFmt.bandOf(st)
     val freq = StationFmt.freqText(st)
