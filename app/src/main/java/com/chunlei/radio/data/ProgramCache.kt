@@ -1,6 +1,8 @@
 package com.chunlei.radio.data
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -42,6 +44,8 @@ object ProgramCache {
     }
     private val dirty = AtomicBoolean(false)
     private val pendingSave = AtomicBoolean(false)
+    /** 磁盘缓存加载完成信号（首屏可见行的 ensureStationProgram 会短暂等待，避免冷启动竞态漏命中） */
+    private val ready = CompletableDeferred<Unit>()
 
     private fun key(id: String, date: String) = id + "|" + date
 
@@ -100,9 +104,15 @@ object ProgramCache {
         } finally {
             loaded = true
             loading = false
+            ready.complete(Unit)
         }
         // init 之前若有新写入（file 尚未就绪被暂存），补一次落盘
         if (pendingSave.compareAndSet(true, false)) scheduleSave()
+    }
+
+    /** 等待磁盘缓存加载完成（最多 timeoutMs，超时继续按当前内存状态走，调用方会正常回退网络） */
+    suspend fun awaitReady(timeoutMs: Long = 1500) {
+        runCatching { withTimeoutOrNull(timeoutMs) { ready.await() } }
     }
 
     /** 全量快照（供 UiState 发布触发重组；返回副本，避免外部修改内部 map） */

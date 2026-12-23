@@ -62,12 +62,14 @@ import com.chunlei.radio.theme.ThemeId
 import org.json.JSONArray
 import org.json.JSONObject
 import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -80,6 +82,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import kotlin.coroutines.coroutineContext
 import java.util.Locale
 
 enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
@@ -403,21 +406,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     // ============================================================ 各台节目表缓存（列表/卡片/车机；仅云听有节目表的源）
 
-    private val programFetching = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val programFetchJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val programWaiters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val programFetchLimit = Semaphore(4)
+    private val programLock = Any()
 
     /**
-     * 列表 / 方形卡片 / 车机列表进入可见时调用（与台标同样懒加载 + 缓存）：
+     * 列表 / 方形卡片 / 车机列表的**当前可见行**进入组合时调用（挂起，随 LaunchedEffect 生命周期）：
      *  - 仅云听有节目表的源（yt- 或按台名匹配云听表）；喜马拉雅 xm- 跳过（不缓存节目表；当前台实时由 nowProgram 显示）；
      *  - 当天已有缓存（date==今天）→ 直接发布到 UiState，不联网；
-     *  - 当天无缓存 → 后台限流（4 路）拉一次当天节目表写入内存+磁盘；失败/取消不写占位，下次可见再试；
+     *  - 当天无缓存 → 同一台多个可见行共享一个拉取任务（并发限流 4 路），写内存+磁盘并发布；
+     *  - **页面/滚动离开时 LaunchedEffect 取消 → 等待者减 1；没有任何等待者时取消该台的拉取任务（退出页面后停止缓存其他页面节目表）**；
      *  - 当前播放台由 refreshNowProgram（点击强刷/轮询）负责，这里不再并发拉取。
      */
-    fun ensureStationProgram(st: Station) {
+    suspend fun ensureStationProgram(st: Station) {
         val id = st.id
         if (id.isBlank()) return
-        // 节目表缓存只作用于云听有节目表的源；喜马拉雅不缓存/不显示本列表节目
+        // 节目表缓存只作用于云听有节目表的源；喜马拉雅不缓存节目表
         if (id.startsWith("xm-") || st.src == "ximalaya") return
+        // 冷启动首屏：等磁盘缓存加载完成（最多 1.5s），避免已缓存却因加载中而误发请求
+        ProgramCache.awaitReady()
         val today = ProgramCache.today()
         val dt = ProgramCache.dayTypeOf(today)
         val key = id + "|" + today
@@ -432,39 +440,94 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         // 当前播放台由 refreshNowProgram（含点击强刷/轮询）负责更新其当天表，这里不并发拉取
         val isCur = currentStation?.id == id && _ui.value.playback != Playback.IDLE
         if (isCur) return
-        if (!programFetching.add(key)) return
-        viewModelScope.launch {
+
+        // 登记当前可见行的等待者：同台多行共享一个任务；页面退出（等待者全部取消）即取消任务
+        val registered: Pair<Job, java.util.concurrent.atomic.AtomicInteger>? = synchronized(programLock) {
+            val counter = programWaiters.getOrPut(key) { java.util.concurrent.atomic.AtomicInteger(0) }
+            counter.incrementAndGet()
             try {
-                programFetchLimit.withPermit {
-                    val info: StationSchedule? = try {
-                        fetchStationSchedule(st, today, dt)
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    if (info == null) return@withPermit // 请求失败/取消：保留旧表（若仍有效由显示层判断），下次可见再试
-                    // 若期间用户点击该台（play 强制刷新）已写入更新结果（at 更大），不用旧结果覆盖
-                    val prev = ProgramCache.get(id, today)
-                    if (info.slots.isEmpty() && prev == null) return@withPermit // 无数据且无旧表：不写空占位
-                    val merged = when {
-                        prev == null -> info
-                        prev.at > info.at -> prev
-                        prev.sameContent(info) -> prev
-                        info.slots.isEmpty() && prev.slots.isNotEmpty() -> prev
-                        else -> info
-                    }
-                    if (merged.slots.isEmpty() && prev == null) return@withPermit
-                    if (merged != prev) ProgramCache.put(id, merged)
-                    _ui.update { s ->
-                        val oldUi = s.schedules[key]
-                        val newUi = if (oldUi != null && oldUi.sameContent(merged)) oldUi else merged
-                        if (oldUi == newUi) s else s.copy(schedules = s.schedules + (key to newUi))
-                    }
+                val running = programFetchJobs[key]
+                val next = if (running != null && running.isActive) {
+                    running
+                } else {
+                    viewModelScope.launch(start = CoroutineStart.LAZY) { runProgramScheduleFetch(key, st, today, dt) }
+                        .also { programFetchJobs[key] = it }
                 }
-            } finally {
-                programFetching.remove(key)
+                next to counter
+            } catch (_: Throwable) {
+                // launch 失败：回滚计数，避免该 key 永远到不了 0
+                val left = counter.decrementAndGet()
+                if (left <= 0) programWaiters.remove(key, counter)
+                null
             }
+        }
+        if (registered == null) return
+        val job = registered.first
+        val myCounter = registered.second
+        job.start() // LAZY 任务在放进 map 之后启动；已在运行的任务 start() 为空操作
+        try {
+            job.join()
+        } finally {
+            val cancelJob: Job? = synchronized(programLock) {
+                val left = myCounter.decrementAndGet()
+                if (left <= 0) {
+                    programWaiters.remove(key, myCounter)
+                    val mapped = programFetchJobs.remove(key)
+                    when {
+                        mapped == null -> null
+                        mapped === job -> mapped
+                        mapped.isActive -> mapped
+                        else -> null
+                    }
+                } else null
+            }
+            // 当前页面已不再显示该台（没有等待者）：停止拉取/不再写缓存（在途阻塞 HTTP 会自然结束，之后不再写缓存）
+            if (cancelJob != null && cancelJob.isActive) cancelJob.cancel()
+        }
+    }
+
+    /** 实际拉取某台当天节目表并写缓存/UI；被取消（页面离开）时协作式中止，不写 UI/缓存 */
+    private suspend fun runProgramScheduleFetch(key: String, st: Station, today: String, dt: Int) {
+        val id = st.id
+        try {
+            programFetchLimit.withPermit {
+                val info: StationSchedule? = try {
+                    fetchStationSchedule(st, today, dt)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    runCatching { android.util.Log.w("ProgramSchedule", "fetch failed: ${st.id}", e) }
+                    null
+                }
+                if (info == null) return@withPermit // 请求失败/取消：保留旧表（若仍有效由显示层判断），下次可见再试
+                coroutineContext.ensureActive() // 页面退出取消后不要继续写缓存/UI
+                // 若期间用户点击该台（play 强制刷新）已写入更新结果（at 更大），不用旧结果覆盖
+                val prev = ProgramCache.get(id, today)
+                if (info.slots.isEmpty() && prev == null) return@withPermit // 无数据且无旧表：不写空占位
+                val merged = when {
+                    prev == null -> info
+                    prev.at > info.at -> prev
+                    prev.sameContent(info) -> prev
+                    info.slots.isEmpty() && prev.slots.isNotEmpty() -> prev
+                    else -> info
+                }
+                if (merged.slots.isEmpty() && prev == null) return@withPermit
+                if (merged != prev) {
+                    coroutineContext.ensureActive()
+                    ProgramCache.put(id, merged)
+                }
+                coroutineContext.ensureActive()
+                _ui.update { s ->
+                    val oldUi = s.schedules[key]
+                    val newUi = if (oldUi != null && oldUi.sameContent(merged)) oldUi else merged
+                    if (oldUi == newUi) s else s.copy(schedules = s.schedules + (key to newUi))
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // 等待者全部离开（退出页面/滚动离开）→ 停止本次缓存写入（协作式取消，保留原异常）
+            throw e
+        } catch (e: Throwable) {
+            runCatching { android.util.Log.w("ProgramSchedule", "apply failed: ${st.id}", e) }
         }
     }
 
