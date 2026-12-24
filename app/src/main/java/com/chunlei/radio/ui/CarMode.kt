@@ -328,15 +328,6 @@ private fun CarHomePage(
 ) {
     val cur = state.current
     val playing = state.playback == Playback.PLAYING || state.playback == Playback.LOADING
-    val fxOn = state.eqEnabled || state.bassEnabled || state.surroundEnabled || state.reverbEnabled || state.loudnessEnabled
-    val fxLabel = when {
-        state.loudnessEnabled -> "音效 · ${com.chunlei.radio.player.AudioLoudness.levelLabel(state.loudnessLevel)}"
-        state.eqEnabled -> "音效 · ${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
-        state.bassEnabled -> "音效 · 低音${com.chunlei.radio.player.AudioFx.BASS_LABELS.getOrElse(state.bassLevel) { "" }}"
-        state.surroundEnabled -> "音效 · 环绕"
-        state.reverbEnabled -> "音效 · 混响"
-        else -> "音效"
-    }
     val epgStation = cur?.takeIf {
         !it.id.startsWith("xm-") && it.src != "ximalaya" &&
             !it.id.startsWith("g-") && !it.custom && !it.world
@@ -365,7 +356,7 @@ private fun CarHomePage(
                     Spacer(Modifier.width(6.dp))
                     Text("正在播放", color = if (playing) theme.accent else theme.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
-                    ThemedChip(theme, fxLabel, fxOn, onClick = onOpenEq)
+                    FxEntryButton(theme, state, onClick = onOpenEq)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(

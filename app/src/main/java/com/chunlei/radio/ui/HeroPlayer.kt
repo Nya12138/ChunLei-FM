@@ -48,8 +48,6 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Popup
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.StreamSync
-import com.chunlei.radio.player.AudioLoudness
-import com.chunlei.radio.player.AudioFx
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.theme.ThemeId
 import com.chunlei.radio.vm.Playback
@@ -172,10 +170,12 @@ private fun InkHero(
             Spacer(Modifier.width(14.dp))
             CircleBtn(theme, GlyphKind.NEXT, theme.inkSoft, 40.dp, border = theme.chipBorder, onClick = onNext)
             Spacer(Modifier.weight(1f))
+            FxEntryButton(theme, state, onClick = onOpenEq, compact = true, compactSize = 36.dp)
+            Spacer(Modifier.width(6.dp))
             IconBtn(GlyphKind.HEART, if (fav) theme.accent else theme.inkSoft, size = 38.dp, iconSize = 19.dp, filled = fav, onClick = onHeart)
             IconBtn(GlyphKind.MORE, theme.muted, size = 36.dp, iconSize = 18.dp, onClick = onMore)
         }
-        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEpg, Modifier.padding(top = 8.dp, bottom = 2.dp))
     }
 }
 
@@ -215,11 +215,13 @@ private fun GlassHero(
             Spacer(Modifier.width(12.dp))
             CircleBtn(theme, GlyphKind.NEXT, theme.inkSoft, 42.dp, bg = Color(0xB3FFFFFF), border = Color.White, onClick = onNext)
             Spacer(Modifier.weight(1f))
+            FxEntryButton(theme, state, onClick = onOpenEq, compact = true, compactSize = 42.dp)
+            Spacer(Modifier.width(8.dp))
             CircleBtn(theme, GlyphKind.HEART, if (fav) Color.White else theme.inkSoft, 42.dp, bg = if (fav) theme.accent2 else Color(0xB3FFFFFF), border = Color.White, filled = fav, onClick = onHeart)
             Spacer(Modifier.width(8.dp))
             CircleBtn(theme, GlyphKind.MORE, theme.inkSoft, 42.dp, bg = Color(0xB3FFFFFF), border = Color.White, onClick = onMore)
         }
-        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEpg, Modifier.padding(top = 8.dp, bottom = 2.dp))
     }
 }
 
@@ -237,7 +239,7 @@ private fun SignalHero(
         modifier.fillMaxWidth().cardSurface(theme, shape = RoundedCornerShape(16.dp), corner = 16.dp).padding(14.dp)
     ) {
         Box(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(end = 72.dp)) {
+            Column(Modifier.padding(end = 112.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Box(Modifier.clip(RoundedCornerShape(4.dp)).background(theme.ink).padding(horizontal = 7.dp, vertical = 3.dp)) {
                         Text(if (hasFreq) band.uppercase() else "RADIO", color = theme.highlight, fontSize = 11.sp, fontWeight = FontWeight.Black, letterSpacing = 1.sp, maxLines = 1)
@@ -261,7 +263,14 @@ private fun SignalHero(
                 }
                 Text(sub, color = theme.muted, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp))
             }
-            PlayButton(theme, playing, 60.dp, onClick = onToggle, modifier = Modifier.align(Alignment.TopEnd))
+            Row(
+                Modifier.align(Alignment.TopEnd),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FxEntryButton(theme, state, onClick = onOpenEq, compact = true, compactSize = 40.dp)
+                PlayButton(theme, playing, 60.dp, onClick = onToggle)
+            }
         }
         LiveWave(theme, active = playing && state.volume > 0.01f, loading = loading, modifier = Modifier.fillMaxWidth().height(26.dp).padding(top = 6.dp), bars = 34)
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -272,7 +281,7 @@ private fun SignalHero(
                 if (fav) BtnTone.PRIMARY else BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp, onClick = onHeart,
             )
         }
-        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEpg, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -340,9 +349,10 @@ private fun HaloHero(
             CircleBtn(theme, GlyphKind.PREV, theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, onClick = onPrev)
             PlayButton(theme, playing, 66.dp, onClick = onToggle)
             CircleBtn(theme, GlyphKind.NEXT, theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, onClick = onNext)
+            FxEntryButton(theme, state, onClick = onOpenEq, compact = true, compactSize = 44.dp)
             CircleBtn(theme, GlyphKind.HEART, if (fav) theme.accent2 else theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, filled = fav, onClick = onHeart)
         }
-        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEpg, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp, bottom = 2.dp))
     }
 }
 
@@ -362,7 +372,6 @@ private fun HeroVolumeAndProgram(
     theme: AppTheme,
     state: UiState,
     onVolume: (Float) -> Unit,
-    onOpenEq: () -> Unit,
     onOpenEpg: (com.chunlei.radio.data.Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -430,18 +439,6 @@ private fun HeroVolumeAndProgram(
             } else {
                 Spacer(Modifier.weight(1f))
             }
-            // 音乐 App 风格「音效」入口（单入口：EQ / 低音 / 环绕 / 混响 / 响度均衡都在弹层内；开启时显示当前状态）
-            val fxActive = state.eqEnabled || state.loudnessEnabled || state.bassEnabled || state.surroundEnabled || state.reverbEnabled
-            val fxLabel = when {
-                state.loudnessEnabled -> "音效 · ${AudioLoudness.levelLabel(state.loudnessLevel)}"
-                state.eqEnabled -> "音效 · ${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
-                state.bassEnabled -> "音效 · 低音${AudioFx.BASS_LABELS.getOrElse(state.bassLevel) { "" }}"
-                state.surroundEnabled -> "音效 · 环绕"
-                state.reverbEnabled -> "音效 · 混响"
-                else -> "音效"
-            }
-            ThemedChip(theme, fxLabel, fxActive, onClick = onOpenEq)
-            Spacer(Modifier.width(8.dp))
             // 音量按钮（参考音乐 App：圆形图标按钮，点击弹出悬浮音量窗）
             Box {
                 Box(

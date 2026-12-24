@@ -9,12 +9,15 @@ import androidx.media3.common.util.UnstableApi
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 /**
- * 响度均衡（各电台/节目音量自动拉平）：
- *  - 思路参考广播/播客常见的「RMS AGC 电平归一 + 软限幅」：对解码后的 PCM 做短时 RMS 包络估计（变响快/变轻慢），
- *    按目标 RMS 求期望增益并限幅在 [minGain, maxGain]，再做增益平滑与 tanh 软削波防爆音；不是简单整体加增益（LoudnessEnhancer 只抬音量）。
+ * 响度均衡（各电台/节目之间感知响度自动拉平）：
+ *  - 按 **ITU-R BS.1770-4（EBU R128）感知响度**实现：**测量点钉在处理链最前端**（读入的原始解码样本、EQ/Bass/环绕/混响之前），
+ *    对测量信号做 **K 加权预滤波**（高频搁架 + RLB 高通），
+ *    在 400ms 滑窗内求各声道均方和（单声道按双声道复制 ×2、5.1/7.1 按 BS.1770 权重；低于 -70 LUFS 的静音块不计入）并换算 **LUFS**（L = -0.691 + 10·log10(Σ z_i)），
+ *    按目标 LUFS 求期望增益 `10^((target - measured)/20)` 并限幅在 [minGain, maxGain]，
+ *    再做增益平滑（声音变大压得快、声音变小抬得慢）与 tanh 软削波防爆音；不是简单整体加增益（LoudnessEnhancer 只抬音量）。
+ *  - 三档目标 LUFS：柔和 -16 / 标准 -15 / 强力 -14 LUFS（与旧 RMS 目标约对应的 -16.2/-15.1/-14.1 LUFS 基本持平）；可压低/抬升范围与速度沿用原三档。
  *  - 与软件 EQ（[AudioEq] / [AudioFxProcessor]）相互独立，可同时开启；设置在独立 SharedPreferences `chunlei_loudness`。
  *  - 预设：柔和 / 标准（默认）/ 强力；处理器实时读取这里的 volatile 配置。
  */
@@ -28,25 +31,28 @@ object AudioLoudness {
     const val LEVEL_STRONG = 2
     val LEVEL_LABELS = listOf("柔和", "标准", "强力")
 
+    /** 绝对静音门（LUFS）：低于/等于它时冻结当前增益，避免把停顿处底噪抬起；约对应旧 -44 dBFS RMS 门限 */
+    const val GATE_LUFS = -41f
+
     data class Config(
-        /** 目标 RMS 电平（线性幅度；0.125 ≈ -18 dBFS） */
-        val targetRms: Float,
+        /** 目标感知响度（K 加权 LUFS，感知响度按 BS.1770 的 400ms 积分窗计） */
+        val targetLufs: Float,
         /** 安静台最多提升的倍数 */
         val maxGain: Float,
         /** 很响的台最多压制的倍数 */
         val minGain: Float,
-        /** 增益下降（声音变响）平滑时间 ms */
+        /** 增益下降（声音变响/需要压低）平滑时间 ms */
         val attackMs: Float,
-        /** 增益回升（声音变轻）平滑时间 ms */
+        /** 增益回升（声音变轻/需要抬高）平滑时间 ms */
         val releaseMs: Float,
         /** 限幅天花板（线性幅度） */
         val ceiling: Float,
     )
 
     private val CONFIGS = listOf(
-        Config(targetRms = 0.110f, maxGain = 2.0f, minGain = 0.50f, attackMs = 40f, releaseMs = 600f, ceiling = 0.95f),
-        Config(targetRms = 0.125f, maxGain = 3.2f, minGain = 0.35f, attackMs = 25f, releaseMs = 400f, ceiling = 0.95f),
-        Config(targetRms = 0.140f, maxGain = 4.0f, minGain = 0.25f, attackMs = 15f, releaseMs = 250f, ceiling = 0.95f),
+        Config(targetLufs = -16f, maxGain = 2.0f, minGain = 0.50f, attackMs = 40f, releaseMs = 600f, ceiling = 0.95f),
+        Config(targetLufs = -15f, maxGain = 3.2f, minGain = 0.35f, attackMs = 25f, releaseMs = 400f, ceiling = 0.95f),
+        Config(targetLufs = -14f, maxGain = 4.0f, minGain = 0.25f, attackMs = 15f, releaseMs = 250f, ceiling = 0.95f),
     )
 
     fun config(level: Int): Config = CONFIGS[level.coerceIn(0, CONFIGS.lastIndex)]
@@ -124,7 +130,8 @@ object AudioLoudness {
  *  2) BassBoost：RBJ low-shelf（~90Hz，+3/+6/+9dB 三档）
  *  3) 虚拟环绕声：M/S 声场展宽（1.32/1.40），环绕增强档叠加 ~9ms 反相串音（Haas 效应；仅双声道生效）
  *  4) 混响：Schroeder 4 梳状 + 2 全通（Freeverb 精简版，带高频阻尼；房间 / 大厅 / 现场三档湿声与反馈）
- *  5) 响度均衡：RMS AGC + 静音门
+ *  5) 响度均衡：**测量点固定在最前端**（读入的原始解码样本、音效之前）：[LoudnessMeter]（BS.1770 K 加权高频搁架 + RLB 高通 → 400ms 滑窗 LUFS 感知响度，≥50ms 起测）；AGC 增益施加在效果之后、限幅之前；静音门 [AudioLoudness.GATE_LUFS]
+ *     （测量点在音效之前 → 音效（EQ/Bass/环绕/混响）不再影响测得的台间响度，其电平变化直接进入输出、可能高于目标 LUFS；AGC 增益施加在混响之后、淡变/限幅之前，末端软限幅会更频繁介入）
  *  6) tanh 软膝限幅（始终最后；响度开启 ceiling=0.95，仅其它效果时安全天花板 0.98）
  * 全链在单个处理器内逐帧 float 计算（中间不经过 16-bit 量化）；全部效果关闭或编码不支持时原样透传。
  * 系统 Equalizer 已移除（避免「限幅后再被系统 EQ 抬高」削波，也不依赖机型/蓝牙系统音效）。
@@ -136,9 +143,10 @@ class AudioFxProcessor : BaseAudioProcessor() {
     private var sampleRate = 44100
     private var encoding = C.ENCODING_PCM_16BIT
 
-    // ---- 响度均衡（AGC）状态 ----
-    private var energy = 0.015625f // 启动初始近似标准电平平方（0.125²），避免首帧增益拉满
+    // ---- 响度均衡（LUFS AGC）状态 ----
     private var gain = 1f
+    /** BS.1770 K 加权 + 400ms 滑窗感知响度计（纯 Kotlin，可单测）；只测量，不改变输出声音 */
+    private var loudMeter = LoudnessMeter(44100, 2)
     private var lastLoudEnabled = false
     private var lastEqEnabled = false
     private var lastBassEnabled = false
@@ -192,6 +200,8 @@ class AudioFxProcessor : BaseAudioProcessor() {
         bassStates = Array(channels) { FloatArray(2) }
         frameBuf = FloatArray(channels)
         dryBuf = FloatArray(channels)
+        // BS.1770 感知响度计（K 加权 + 10ms 块 × 40 环形窗；≥50ms 起测）
+        loudMeter = LoudnessMeter(sampleRate, channels)
         fadeStep = 1f / (0.020f * sampleRate).coerceAtLeast(1f)
         lastMask = 0
         fadePos = 1f
@@ -211,9 +221,8 @@ class AudioFxProcessor : BaseAudioProcessor() {
     }
 
     private fun resetLoudState() {
-        val t = AudioLoudness.cfg.targetRms
-        energy = t * t
         gain = 1f
+        loudMeter.reset()
     }
 
     private fun resetState() {
@@ -347,11 +356,9 @@ class AudioFxProcessor : BaseAudioProcessor() {
         }
 
         val sr = sampleRate.toFloat()
-        val envAttack = 1f / (0.020f * sr)
-        val envRelease = 1f / (0.250f * sr)
         val gAttack = 1f / ((cfg.attackMs / 1000f) * sr).coerceAtLeast(1f)
         val gRelease = 1f / ((cfg.releaseMs / 1000f) * sr).coerceAtLeast(1f)
-        val target = cfg.targetRms
+        val target = cfg.targetLufs
         val maxG = cfg.maxGain
         val minG = cfg.minGain
         val ceil = if (loudOn) cfg.ceiling else SAFETY_CEILING
@@ -378,6 +385,8 @@ class AudioFxProcessor : BaseAudioProcessor() {
                     dryBuf[c] = s
                 }
             }
+            // 0.5) 响度测量点钉在最前端：喂入读到的原始解码样本（任何音效之前；只测量不改变输出）
+            if (loudOn) loudMeter.addFrame(frameBuf)
             // 1) 10 段图形 EQ
             if (eqOn) {
                 for (c in 0 until ch) {
@@ -464,26 +473,14 @@ class AudioFxProcessor : BaseAudioProcessor() {
                     }
                 }
             }
-            // 5) 响度均衡（对前面处理后的信号求 RMS；目标增益 + 静音门 + 平滑）
+            // 5) 响度均衡：按前端测得 LUFS 求目标增益（静音门 + 平滑；增益施加在效果之后、限幅之前）
             if (loudOn) {
-                var sumSq = 0f
-                for (c in 0 until ch) {
-                    val v = frameBuf[c]
-                    sumSq += v * v
-                }
-                val frameSq = sumSq / ch
-                val ea = if (frameSq > energy) envAttack else envRelease
-                energy += (frameSq - energy) * ea
-                if (energy.isNaN() || energy.isInfinite()) {
-                    energy = cfg.targetRms * cfg.targetRms
-                    gain = 1f
-                }
-                val rms = sqrt(energy.coerceAtLeast(1e-9f))
-                val g = AudioFxMath.gainTarget(target, rms, minG, maxG, GATE_RMS)
+                val g = AudioFxMath.gainTargetLufs(target, loudMeter.measuredLufs, minG, maxG, AudioLoudness.GATE_LUFS)
                 if (g != null) {
                     val ga = if (g < gain) gAttack else gRelease
                     gain += (g - gain) * ga
                 }
+                if (!gain.isFinite() || gain <= 0f) gain = 1f
                 for (c in 0 until ch) frameBuf[c] *= gain
             }
             // 6) 干湿交叉淡入（任一有效效果组合变化后 20ms 内生效；全关→直通）
@@ -646,7 +643,5 @@ class AudioFxProcessor : BaseAudioProcessor() {
         const val SHELF_S = 0.8f
         /** 仅非响度效果开启时的安全天花板 */
         const val SAFETY_CEILING = 0.98f
-        /** 静音门限（RMS 线性幅度，约 -44 dBFS）；低于它时冻结增益 */
-        const val GATE_RMS = 0.006f
     }
 }

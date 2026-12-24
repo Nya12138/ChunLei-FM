@@ -166,7 +166,7 @@ data class UiState(
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
     val eqBands: List<Int> = List(10) { 0 },
-    /** 响度均衡（软件 RMS AGC + 软限幅）：开关与预设（0 柔和 / 1 标准 / 2 强力） */
+    /** 响度均衡（BS.1770 K 加权 LUFS 感知响度 AGC + 软限幅）：开关与预设（0 柔和 / 1 标准 / 2 强力） */
     val loudnessEnabled: Boolean = false,
     val loudnessLevel: Int = 1,
     /** 扩展音效：BassBoost / 虚拟环绕声 / 混响（开关 + 档位） */
