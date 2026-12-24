@@ -132,6 +132,15 @@ object AudioFxMath {
     /** LUFS → K 加权功率（[lufsOf] 的逆运算；用于 BS.1770 绝对门限判定静音块） */
     fun powerForLufs(lufs: Float): Float = 10f.pow((lufs + 0.691f) / 10f)
 
+    /** 换台淡出线性包络：第 step（1..totalSteps）步的增益，1 → 0（末步为 0） */
+    fun fadeOutGain(step: Int, totalSteps: Int): Float {
+        val t = totalSteps.coerceAtLeast(1)
+        return (1f - step.coerceIn(0, t) / t.toFloat()).coerceIn(0f, 1f)
+    }
+
+    /** 睡眠定时最后 15 秒的音量因子：剩余 15000ms→1，0ms→0，其余线性 clamp（用于渐隐与淡出恢复基准一致） */
+    fun sleepFadeFactor(remainMs: Long): Float = (remainMs / 15_000f).coerceIn(0f, 1f)
+
     /**
      * LUFS 版 AGC 目标增益：measured 不有限或低于/等于静音门（绝对门限 gateLufs）返回 null（冻结当前增益）；
      * 否则按 dB 差换算 10^((target - measured) / 20) 并限制在 [minGain, maxGain]。

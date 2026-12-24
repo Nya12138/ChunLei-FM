@@ -66,7 +66,7 @@ import kotlin.math.roundToInt
 @Composable
 fun EqSheet(theme: AppTheme, state: UiState, vm: RadioViewModel, onDismiss: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf("均衡", "低音", "环绕", "混响", "响度")
+    val tabs = listOf("均衡", "低音", "环绕", "混响", "响度", "调谐")
     val anyOn = anyFxEnabled(state)
     val summary = buildList {
         if (state.eqEnabled) add("EQ ${AudioEq.presetLabel(state.eqPreset)}")
@@ -153,7 +153,8 @@ fun EqSheet(theme: AppTheme, state: UiState, vm: RadioViewModel, onDismiss: () -
                 1 -> BassPanel(theme, state, vm)
                 2 -> SurroundPanel(theme, state, vm)
                 3 -> ReverbPanel(theme, state, vm)
-                else -> LoudnessPanel(theme, state, vm)
+                4 -> LoudnessPanel(theme, state, vm)
+                else -> TunePanel(theme, state, vm)
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -279,8 +280,42 @@ private fun LoudnessPanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
     }
 }
 
-// ============================================================ 通用小组件（精致版）
+@Composable
+private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
+    FxCard(theme) {
+        FxHeader(
+            theme, "切台调谐声", "切台/缓冲留白时用收音机调频沙沙声衔接（台1→沙沙→台2 交叉淡化）",
+            if (state.tuneNoiseEnabled) "已开启" else null,
+            state.tuneNoiseEnabled,
+            { vm.setTuneNoiseEnabled(!state.tuneNoiseEnabled) },
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "沙沙声大小",
+                color = theme.sheetMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.width(64.dp),
+            )
+            FxPercentSlider(
+                value = state.tuneNoiseVolume,
+                onChange = { vm.setTuneNoiseVolume(it) },
+                theme = theme,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "${(state.tuneNoiseVolume * 100f).roundToInt()}%",
+                color = if (state.tuneNoiseVolume > 0.01f) theme.sheetInk else theme.sheetMuted,
+                fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.width(40.dp), textAlign = TextAlign.End,
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        FxNote(theme, "开启：点击台2 立即开始「台1 淡出 + 沙沙淡入」交叉过渡（取流/缓冲期间保持沙沙），台2 出声瞬间「沙沙淡出 + 台2 淡入」。关闭：回到「台1 淡出 → 安静等待 → 台2 淡入」。沙沙大小可调（默认 35%），再乘应用音量，暂停/停止不播放；调谐为独立过渡开关，不计入顶部当前音效汇总与「全部关闭」。")
+    }
+}
 
+// ============================================================ 通用小组件（精致版）
 @Composable
 private fun FxCard(theme: AppTheme, content: @Composable ColumnScope.() -> Unit) {
     val shape = RoundedCornerShape(18.dp)
@@ -477,6 +512,67 @@ private fun FxSlider(
 }
 
 /** 音乐 App 风格药丸开关：选中 accent 渐变轨道 + 光滑滑块（42×24dp，无冗余描边） */
+/**
+ * 单向百分比滑杆（0..1）：细轨道 + 从左到拇指的渐变填充 + 白色描边圆滑块，支持点按/拖动，用于沙沙声大小
+ */
+@Composable
+private fun FxPercentSlider(
+    value: Float,
+    onChange: (Float) -> Unit,
+    theme: AppTheme,
+    modifier: Modifier = Modifier,
+) {
+    var widthPx by remember { mutableIntStateOf(1) }
+    val density = LocalDensity.current
+    val thumbR = with(density) { 7.dp.toPx() }
+    val frac = value.coerceIn(0f, 1f)
+
+    fun valueFromX(x: Float): Float {
+        val usable = (widthPx - thumbR * 2).coerceAtLeast(1f)
+        val f = ((x - thumbR) / usable).coerceIn(0f, 1f)
+        return (f * 100f).roundToInt() / 100f
+    }
+
+    Canvas(
+        modifier.height(30.dp).fillMaxWidth()
+            .onSizeChanged { widthPx = it.width }
+            .pointerInput(Unit) {
+                detectTapGestures { off -> onChange(valueFromX(off.x)) }
+            }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(onDragStart = { off -> onChange(valueFromX(off.x)) }) { change, _ ->
+                    onChange(valueFromX(change.position.x))
+                    change.consume()
+                }
+            },
+    ) {
+        val w = size.width
+        val cy = size.height / 2f
+        val usable = (w - thumbR * 2).coerceAtLeast(1f)
+        val x = thumbR + usable * frac
+        val trackH = 4.dp.toPx()
+        drawRoundRect(
+            color = theme.sheetMuted.copy(alpha = 0.22f),
+            topLeft = Offset(thumbR, cy - trackH / 2f),
+            size = Size(usable, trackH),
+            cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+        )
+        if (x > thumbR + 0.5f) {
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(theme.accent, theme.accent2),
+                    startX = thumbR, endX = x,
+                ),
+                topLeft = Offset(thumbR, cy - trackH / 2f),
+                size = Size(x - thumbR, trackH),
+                cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+        }
+        drawCircle(color = Color.White, radius = thumbR, center = Offset(x, cy))
+        drawCircle(color = theme.accent, radius = thumbR, center = Offset(x, cy), style = Stroke(width = 1.5.dp.toPx()))
+    }
+}
+
 @Composable
 private fun FxSwitch(theme: AppTheme, on: Boolean, onClick: () -> Unit) {
     val trackColor by animateColorAsState(

@@ -209,6 +209,7 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         inst = null
         RadioBridge.player = null
+        TuneNoise.stop()
         runCatching { nudgePlayer?.dispose() }
         nudgePlayer = null
         mediaSession?.let { s ->

@@ -156,6 +156,9 @@ class AudioFxProcessor : BaseAudioProcessor() {
     private var lastMask = 0
     private var fadePos = 1f
     private var fadeStep = 0.001f
+    /** 换台/换流淡入（onFlush/onConfigure）：新流开头从 0 线性升到 1（SWITCH_FADE_SECONDS），乘在最终输出（音效全关也生效） */
+    private var switchFadePos = 1f
+    private var switchFadeStep = 0.001f
     private var dryBuf: FloatArray = FloatArray(2)
 
     // ---- 10 段软件 EQ 状态 ----
@@ -203,6 +206,7 @@ class AudioFxProcessor : BaseAudioProcessor() {
         // BS.1770 感知响度计（K 加权 + 10ms 块 × 40 环形窗；≥50ms 起测）
         loudMeter = LoudnessMeter(sampleRate, channels)
         fadeStep = 1f / (0.020f * sampleRate).coerceAtLeast(1f)
+        switchFadeStep = 1f / (SWITCH_FADE_SECONDS * sampleRate).coerceAtLeast(1f)
         lastMask = 0
         fadePos = 1f
         val surLen = (sampleRate * 0.025f).toInt().coerceAtLeast(64) + 2
@@ -235,6 +239,8 @@ class AudioFxProcessor : BaseAudioProcessor() {
         for (u in revUnits) u.reset()
         lastMask = 0
         fadePos = 1f
+        // 新流 / flush：重新从 0 淡入（切台淡入；新缓冲的首帧不会突然全量出声）
+        switchFadePos = 0f
     }
 
     override fun onFlush() {
@@ -299,9 +305,50 @@ class AudioFxProcessor : BaseAudioProcessor() {
         if (anyOn && supported) {
             process(remaining, eqOn, bassOn, surrOn, revOn, loudOn)
         }
+        // 换台/换流淡入：乘在最终输出（处理后或直通），新流首 SWITCH_FADE_SECONDS 从 0 线性升到 1
+        if (supported && switchFadePos < 1f) applySwitchFade(remaining, encoding == C.ENCODING_PCM_FLOAT)
         val out = replaceOutputBuffer(remaining)
         out.put(scratch, 0, remaining)
         out.flip()
+    }
+
+    /**
+     * 换台/换流淡入：对最终输出（scratch 缓冲中的 16-bit/float 样本）逐帧乘线性斜坡 gain 0→1，
+     * 约 SWITCH_FADE_SECONDS 完成；与音效开关 20ms 干湿淡变、AGC 增益互相独立；只在淡入期间执行。
+     */
+    private fun applySwitchFade(bytes: Int, isFloat: Boolean) {
+        val ch = channels.coerceAtLeast(1)
+        val frameBytes = if (isFloat) 4 else 2
+        val frames = bytes / (frameBytes * ch)
+        if (frames <= 0) return
+        if (isFloat) {
+            val fb = ByteBuffer.wrap(scratch, 0, bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+            var pos = 0
+            for (f in 0 until frames) {
+                val w = switchFadePos
+                for (c in 0 until ch) {
+                    val idx = pos + c
+                    val v = fb.get(idx)
+                    if (v.isFinite()) fb.put(idx, v * w)
+                }
+                pos += ch
+                switchFadePos = (switchFadePos + switchFadeStep).coerceAtMost(1f)
+            }
+        } else {
+            var pos = 0
+            for (f in 0 until frames) {
+                val w = switchFadePos
+                for (c in 0 until ch) {
+                    val idx = pos + c * 2
+                    val s = (((scratch[idx].toInt() and 0xff) or (scratch[idx + 1].toInt() shl 8)).toShort() / 32768f)
+                    val q = (s * w * 32768f).roundToInt().coerceIn(-32768, 32767)
+                    scratch[idx] = (q and 0xff).toByte()
+                    scratch[idx + 1] = ((q shr 8) and 0xff).toByte()
+                }
+                pos += frameBytes * ch
+                switchFadePos = (switchFadePos + switchFadeStep).coerceAtMost(1f)
+            }
+        }
     }
 
     private fun process(bytes: Int, eqOn: Boolean, bassOn: Boolean, surrOn: Boolean, revOn: Boolean, loudOn: Boolean) {
@@ -643,5 +690,7 @@ class AudioFxProcessor : BaseAudioProcessor() {
         const val SHELF_S = 0.8f
         /** 仅非响度效果开启时的安全天花板 */
         const val SAFETY_CEILING = 0.98f
+        /** 换台/换流淡入时长（秒）：新流首段线性淡入，消除切台瞬态/首帧咔哒 */
+        const val SWITCH_FADE_SECONDS = 0.200f
     }
 }

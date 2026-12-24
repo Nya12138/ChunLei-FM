@@ -958,14 +958,15 @@ fun ManagePage(
         }
         // 音效 · 均衡器（EQ + 响度均衡 + 低音 / 环绕 / 混响）
         item(key = "eq") {
-            ManageCard(theme, "音效 · EQ / 低音 / 环绕 / 混响 / 响度") {
+            ManageCard(theme, "音效 · EQ / 低音 / 环绕 / 混响 / 响度 / 调谐") {
                 val eqLine = if (state.eqEnabled) "EQ 已开启 · 预设：${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
                 else "EQ 已关闭（打开后可选预设或手动拖动 10 段增益，点滑杆/档位会自动开启，实时生效）"
                 val loudLine = if (state.loudnessEnabled) "响度均衡已开启 · ${com.chunlei.radio.player.AudioLoudness.levelLabel(state.loudnessLevel)}（自动拉平各台音量）"
                 else "响度均衡已关闭（按台自动拉平音量）"
+                val tuneLine = if (state.tuneNoiseEnabled) "切台调谐声已开启（切台/缓冲留白用调频沙沙声衔接）" else "切台调谐声已关闭"
                 val fxExtra = com.chunlei.radio.player.AudioFx.labelOfState().let { if (it.isNotBlank()) "\n$it" else "" }
                 Text(
-                    "$eqLine\n$loudLine$fxExtra",
+                    "$eqLine\n$loudLine\n$tuneLine$fxExtra",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
                 Spacer(Modifier.height(10.dp))

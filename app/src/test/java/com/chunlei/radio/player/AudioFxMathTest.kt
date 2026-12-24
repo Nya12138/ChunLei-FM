@@ -180,6 +180,22 @@ class AudioFxMathTest {
     }
 
     @Test
+    fun fadeOutAndSleepFadeCurvesAreLinearAndClamped() {
+        // 换台淡出：step 1..total → 1→0 线性；越界/非法值 clamp
+        assertEquals(1f, AudioFxMath.fadeOutGain(0, 12), 1e-6f)
+        assertEquals(0.5f, AudioFxMath.fadeOutGain(6, 12), 1e-6f)
+        assertEquals(0f, AudioFxMath.fadeOutGain(12, 12), 1e-6f)
+        assertEquals(0f, AudioFxMath.fadeOutGain(99, 12), 0f)
+        assertEquals(1f, AudioFxMath.fadeOutGain(0, 0), 0f)
+        // 睡眠定时最后 15 秒因子：15000ms→1、7500ms→0.5、0/负→0、超 15s→1
+        assertEquals(1f, AudioFxMath.sleepFadeFactor(15_000L), 1e-6f)
+        assertEquals(0.5f, AudioFxMath.sleepFadeFactor(7_500L), 1e-6f)
+        assertEquals(0f, AudioFxMath.sleepFadeFactor(0L), 0f)
+        assertEquals(0f, AudioFxMath.sleepFadeFactor(-100L), 0f)
+        assertEquals(1f, AudioFxMath.sleepFadeFactor(60_000L), 0f)
+    }
+
+    @Test
     fun migrate5To10KeepsFlatAndBoundsAndInterpolates() {
         val old = intArrayOf(62, 230, 910, 3600, 14000)
         val new = intArrayOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)

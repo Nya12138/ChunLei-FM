@@ -56,6 +56,8 @@ import com.chunlei.radio.geo.GeoLocator
 import com.chunlei.radio.player.PlaybackService
 import com.chunlei.radio.player.AudioEq
 import com.chunlei.radio.player.AudioFx
+import com.chunlei.radio.player.AudioFxMath
+import com.chunlei.radio.player.TuneNoise
 import com.chunlei.radio.player.AudioLoudness
 import com.chunlei.radio.player.RadioBridge
 import com.chunlei.radio.probe.LinkProbe
@@ -76,6 +78,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -92,6 +97,9 @@ enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
 
 /** 带宽余量阈值：实测吞吐 ≥ 源码率 × 1.5 视为“带宽充足”，抗波动余量才够（避免选上刚好贴线的源） */
 private const val SAFE_LINK_RATIO = 1.5f
+/** 换台淡出：12 步 × 10ms ≈ 120ms（新流淡入由 AudioFxProcessor 约 200ms 完成） */
+private const val SWITCH_FADE_OUT_STEPS = 12
+private const val SWITCH_FADE_OUT_STEP_MS = 10L
 
 /** 探测不到源码率时的中性估计（典型电台码率；音质排序与余量计算共用同一估值，口径保持一致） */
 private const val UNKNOWN_BITRATE_KBPS = 128
@@ -176,6 +184,10 @@ data class UiState(
     val surroundLevel: Int = 0,
     val reverbEnabled: Boolean = false,
     val reverbPreset: Int = 0,
+    /** 切台/缓冲留白时播放收音机调频沙沙声（跨台过渡，默认开启） */
+    val tuneNoiseEnabled: Boolean = true,
+    /** 沙沙声大小（0..1，用户可调，默认 0.35） */
+    val tuneNoiseVolume: Float = 0.35f,
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -198,6 +210,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------ 播放器
     private var controller: MediaController? = null
     private var controllerFuture: ListenableFuture<MediaController>? = null
+    /** 音量代际：用户手动调音量/睡眠渐隐介入时 +1，让进行中的换台淡出让位（不覆盖用户设置） */
+    private var volumeEpoch = 0
+    /** 睡眠定时到期时间（ms，0=未开启）；用于渐隐与淡出恢复基准共用同一剩余时间口径 */
+    @Volatile
+    private var sleepUntilMs = 0L
+    /** 切台过渡中（从点击切台到新台真正出声）：期间保持调频沙沙声 */
+    private var tuneNoiseHold = false
+    /** 切台过渡期间旧台已被压到静音：阻挡 setVolume/睡眠等外部写入把旧台重新拉响，直到新 item 装载 */
+    private var holdMuted = false
+    /** 本次切台的新 item 是否已 setMediaItem（区分“旧流恢复出声”与“新台真正出声”） */
+    private var switchTargetLoaded = false
+    /** 点击切台时的旧台淡出斜坡（controller.volume → 0） */
+    private var volumeRampJob: Job? = null
     private var cands: List<String> = emptyList()
     private var candIdx = 0
     private var pendingStation: Station? = null
@@ -654,8 +679,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     surroundLevel = AudioFx.surroundLevel,
                     reverbEnabled = AudioFx.reverbEnabled,
                     reverbPreset = AudioFx.reverbPreset,
+                    tuneNoiseEnabled = AudioFx.tuneNoiseEnabled,
+                    tuneNoiseVolume = AudioFx.tuneNoiseVolume,
                 )
             }
+        }
+        // 切台/缓冲留白的调频沙沙声：播放状态、开关、音量/沙沙声大小变化时重新判定启停
+        viewModelScope.launch {
+            _ui.map { Triple(it.playback, it.tuneNoiseEnabled, Pair(it.volume, it.tuneNoiseVolume)) }
+                .distinctUntilChanged()
+                .collect { syncTuneNoise() }
         }
 
         // 重活（读 5MB 目录清单 / 建 5 万台列表）放后台线程，首帧立即显示，实现秒开
@@ -1222,12 +1255,20 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 }
             } catch (e: Exception) {
                 _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "播放服务未就绪") }
+                clearSwitchNoiseHold(restoreVolume = false)
             }
         }, ContextCompat.getMainExecutor(application))
     }
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
+            // 切台过渡中旧流的状态回调（旧台恢复/缓冲/播完等）：不作为新台就绪处理，沙沙维持到新台 item 装载并真正出声
+            if (tuneNoiseHold && !switchNewItemActive() &&
+                (playbackState == Player.STATE_BUFFERING || playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED)
+            ) {
+                syncTuneNoise()
+                return
+            }
             when (playbackState) {
                 Player.STATE_BUFFERING -> {
                     android.util.Log.e("PlaySrc", "state=BUFFERING url=" + (cands.getOrNull(candIdx) ?: "").take(90))
@@ -1252,9 +1293,20 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     // stop() 或尚未准备
                 }
             }
+            syncTuneNoise()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            // 切台过渡中旧台恢复出声（旧流此前卡顿/刚缓冲恢复）：立即把旧台压回静音，UI 保持新台加载中，沙沙继续
+            if (isPlaying && tuneNoiseHold && !switchNewItemActive()) {
+                controller?.let { c ->
+                    holdMuted = true
+                    rampOldAudioToSilence(c)
+                }
+                _ui.update { st -> if (st.playback == Playback.LOADING) st else st.copy(playback = Playback.LOADING, playbackNote = "") }
+                syncTuneNoise()
+                return
+            }
             _ui.update { st ->
                 when {
                     isPlaying -> st.copy(playback = Playback.PLAYING, playbackNote = "")
@@ -1264,11 +1316,34 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (isPlaying) {
                 watchdog?.cancel(); resetRetry()
+                tuneNoiseHold = false // 新台已真正出声：结束切台过渡，沙沙声淡出（与处理器 200ms 淡入交叉）
+                holdMuted = false
+                switchTargetLoaded = false
             }
+            syncTuneNoise()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (!playWhenReady && tuneNoiseHold) {
+                // 用户暂停/媒体键/音频焦点丢失/拔耳机等系统暂停：切台过渡立即结束、界面回 PAUSED、沙沙停
+                _ui.update { st ->
+                    if (st.playback == Playback.LOADING || st.playback == Playback.PLAYING) st.copy(playback = Playback.PAUSED, playbackNote = "") else st
+                }
+                val c = controller
+                clearSwitchNoiseHold(restoreVolume = false)
+                runCatching { c?.volume = effectiveBaseVolume() }
+            }
+            syncTuneNoise()
         }
 
         override fun onPlayerError(error: PlaybackException) {
             if (currentStation == null) return
+            if (tuneNoiseHold && !switchNewItemActive()) {
+                // 切台过渡中旧流报错：忽略（新台尚未装载/出声），避免把新台的候选队列推进错位
+                android.util.Log.e("PlaySrc", "ignore old-stream error during switch code=" + error.errorCodeName)
+                syncTuneNoise()
+                return
+            }
             android.util.Log.e("PlaySrc", "onPlayerError code=" + error.errorCode + " " + error.errorCodeName + " msg=" + (error.message ?: "").take(160))
             tryNextCandidate(describe(error))
         }
@@ -1333,12 +1408,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             retryJob = null
             bufferWatch?.cancel()
             val st = currentStation ?: return
+            tuneNoiseHold = false
+            holdMuted = false
+            switchTargetLoaded = false
+            cancelVolumeRamp()
+            runCatching { c.volume = effectiveBaseVolume() }
             _ui.update {
                 it.copy(
                     playback = Playback.ERROR,
                     playbackNote = "该台暂无可用直播流（$reason）",
                 )
             }
+            syncTuneNoise()
             messages.tryEmit("无法播放「${st.name}」：多次重试仍失败，该台可能暂无可用直播流")
             return
         }
@@ -1428,6 +1509,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         currentStation = st
         resetRetry()
         _ui.update { it.copy(current = st, playback = Playback.LOADING, playbackNote = "", recent = store.recent.toList()) }
+        // 换台过渡：开启调频沙沙声时点击即开始「旧台淡出 + 沙沙淡入」交叉衔接（不等取流/测速）
+        startTuneNoiseSwitch()
         // 通知控制台兜底切台队列同步为当前播放队列（点播所在列表）/ 本地队列
         updateQueue()
         // 点击/切换该台时强制刷新当前节目（写回节目缓存）；内部同台重播/续播沿用缓存 TTL
@@ -1605,6 +1688,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (_ui.value.playback == Playback.PAUSED && c.playWhenReady == false) return
         if (i >= cands.size) {
             _ui.update { it.copy(playback = Playback.ERROR, playbackNote = "线路均不可用") }
+            clearSwitchNoiseHold()
             return
         }
         val token = ++candToken
@@ -1631,15 +1715,63 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 .setMediaMetadata(meta)
                 .apply { if (mime != null) setMimeType(mime) }
                 .build()
+            // 换台淡出：开启调频沙沙声时，淡出与沙沙淡入已在 play() 点击瞬间开始（交叉衔接），这里不再重复渐隐；
+            // 关闭沙沙声时保留原方案：旧台此刻还在出声 → 先用约 120ms 渐隐到 0 再换流；新流开头由 AudioFxProcessor 约 200ms 淡入
+            val fadeEpoch = volumeEpoch
+            if (!AudioFx.tuneNoiseEnabled && cc.isPlaying && cc.volume > 0.01f) {
+                val from = cc.volume
+                for (step in 1..SWITCH_FADE_OUT_STEPS) {
+                    if (token != candToken || currentStation?.id != st.id || candIdx != i) {
+                        runCatching { cc.volume = effectiveBaseVolume() }
+                        return@launch
+                    }
+                    val pb = _ui.value.playback
+                    if (pb == Playback.PAUSED || pb == Playback.IDLE || pb == Playback.ERROR) {
+                        runCatching { cc.volume = effectiveBaseVolume() }
+                        return@launch
+                    }
+                    if (fadeEpoch != volumeEpoch) break // 用户刚调音量/睡眠渐隐介入：让位，不改写音量
+                    runCatching { cc.volume = from * AudioFxMath.fadeOutGain(step, SWITCH_FADE_OUT_STEPS) }
+                    if (step < SWITCH_FADE_OUT_STEPS) delay(SWITCH_FADE_OUT_STEP_MS)
+                }
+                if (token != candToken || currentStation?.id != st.id || candIdx != i) {
+                    runCatching { cc.volume = effectiveBaseVolume() }
+                    return@launch
+                }
+                val pb2 = _ui.value.playback
+                if (pb2 == Playback.PAUSED || pb2 == Playback.IDLE || pb2 == Playback.ERROR) {
+                    runCatching { cc.volume = effectiveBaseVolume() }
+                    return@launch
+                }
+            }
+            // 开启调频沙沙声时：等旧台→沙沙的交叉淡出走完（≤110ms）再换流，避免旧台被中途硬切；期间若有新切台/暂停则退出
+            if (AudioFx.tuneNoiseEnabled && tuneNoiseHold && volumeRampJob?.isActive == true) {
+                val job = volumeRampJob
+                if (job != null) {
+                    try {
+                        job.join()
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    }
+                }
+                if (token != candToken || currentStation?.id != st.id || candIdx != i) return@launch
+                val pb3 = _ui.value.playback
+                if (pb3 == Playback.PAUSED || pb3 == Playback.IDLE || pb3 == Playback.ERROR) return@launch
+            }
+            cancelVolumeRamp()
             runCatching {
                 cc.setMediaItem(item)
+                switchTargetLoaded = true
+                holdMuted = false
                 cc.prepare()
                 cc.play()
-                cc.volume = _ui.value.volume
+                cc.volume = effectiveBaseVolume()
             }.onFailure {
                 _ui.update { s -> s.copy(playback = Playback.ERROR, playbackNote = "播放器调用失败") }
+                clearSwitchNoiseHold()
             }
             armWatchdog(playRun)
+            syncTuneNoise()
         }
     }
 
@@ -2173,6 +2305,24 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(reverbPreset = v, reverbEnabled = true) }
     }
 
+    /** 切台/缓冲留白的调频沙沙声开关（默认开；关闭后回退为“旧台淡出→静音等待→新台淡入”） */
+    fun setTuneNoiseEnabled(v: Boolean) {
+        AudioFx.setTuneNoiseEnabled(application, v)
+        _ui.update { it.copy(tuneNoiseEnabled = v) }
+        if (!v) {
+            if (tuneNoiseHold) clearSwitchNoiseHold()
+            TuneNoise.stop()
+        }
+    }
+
+    /** 沙沙声大小（0..1，拖动滑块即时生效；0=静音） */
+    fun setTuneNoiseVolume(v: Float) {
+        val nv = v.coerceIn(0f, 1f)
+        AudioFx.setTuneNoiseVolume(application, nv)
+        TuneNoise.setLevel(nv)
+        _ui.update { it.copy(tuneNoiseVolume = nv) }
+    }
+
     /** 灵动岛 / 胶囊兼容开关：切换系统 MediaStyle 通知，立即生效 */
     fun setIsland(v: Boolean) {
         if (store.island == v) return
@@ -2400,8 +2550,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 resetRetry()
                 watchdog?.cancel()
                 bufferWatch?.cancel()
+                tuneNoiseHold = false
+                switchTargetLoaded = false
+                holdMuted = false
+                cancelVolumeRamp()
                 c?.pause()
+                runCatching { c?.volume = effectiveBaseVolume() } // 先暂停再恢复音量，避免旧台在暂停瞬间冒声
                 _ui.update { it.copy(playback = Playback.PAUSED) }
+                syncTuneNoise()
             }
             Playback.PAUSED -> {
                 val cur = c?.currentMediaItem
@@ -2409,7 +2565,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 val ready = stt == Player.STATE_READY || stt == Player.STATE_BUFFERING
                 if (c != null && cur != null && cur.mediaId == currentStation?.id && ready) {
                     if (programExpired()) currentStation?.let { st -> runCatching { refreshNowProgram(st, force = true) } }
+                    runCatching { c.volume = effectiveBaseVolume() }
                     c.play()
+                    if (stt == Player.STATE_BUFFERING) {
+                        // 恢复时仍在缓冲：切回加载态让沙沙声填补留白
+                        _ui.update { if (it.playback == Playback.PAUSED) it.copy(playback = Playback.LOADING, playbackNote = "") else it }
+                    }
+                    syncTuneNoise()
                 } else currentStation?.let { play(it) }
             }
             Playback.IDLE, Playback.ERROR -> {
@@ -2439,25 +2601,109 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         epgSeq++
         epgStationId = ""
         pendingMediaStation = null
+        tuneNoiseHold = false
+        switchTargetLoaded = false
+        holdMuted = false
+        cancelVolumeRamp()
         PlaybackService.updateProgramText(null)
         resetRetry()
-        runCatching { controller?.stop() }
+        runCatching {
+            controller?.let { c ->
+                c.stop()
+                c.volume = effectiveBaseVolume()
+            }
+        }
         _ui.update {
             it.copy(
                 playback = Playback.IDLE, playbackNote = "",
                 nowProgram = "", nowProgramTime = "", nowProgStart = -1, nowProgEnd = -1,
             )
         }
+        syncTuneNoise()
     }
 
     // ============================================================ 音量 / 睡眠定时
 
     fun setVolume(v: Float) {
         val nv = v.coerceIn(0f, 1f)
+        volumeEpoch++ // 用户手动调音量：旧方案的换台淡出让位，直接按新音量输出
         store.volume = nv
-        controller?.volume = nv
+        if (!holdMuted) controller?.volume = nv // 切台过渡中旧台保持静音，不因拖音量重新出声
         _ui.update { it.copy(volume = nv) }
+        if (TuneNoise.isRunning()) TuneNoise.setVolume(nv)
         scheduleSave()
+    }
+
+    /** 淡出/恢复用的基准音量：睡眠定时最后 15 秒按剩余毫秒线性衰减（与睡眠渐隐同一口径），否则为用户音量 */
+    private fun effectiveBaseVolume(): Float {
+        val s = _ui.value
+        val until = sleepUntilMs
+        if (until > 0L) {
+            val rem = until - System.currentTimeMillis()
+            if (rem in 0..15_000L) return s.volume * AudioFxMath.sleepFadeFactor(rem)
+        }
+        return s.volume
+    }
+
+    // ============================================================ 切台/缓冲留白的调频沙沙声
+
+    /** 是否应播放调频沙沙声：切台过渡中（hold）或加载/缓冲且播放器尚未出声；暂停/停止/报错时不播 */
+    private fun syncTuneNoise() {
+        val s = _ui.value
+        val c = controller
+        val stopped = s.playback == Playback.PAUSED || s.playback == Playback.IDLE || s.playback == Playback.ERROR
+        val gap = s.playback == Playback.LOADING && c != null && c.playWhenReady && !c.isPlaying
+        val need = s.tuneNoiseEnabled && !stopped && (tuneNoiseHold || gap)
+        if (need) TuneNoise.start(application, effectiveBaseVolume(), s.tuneNoiseVolume) else TuneNoise.stop()
+    }
+
+    /** 点击切台立即开始过渡：沙沙声淡入 + 旧台淡出（交叉衔接，不等取流/测速） */
+    private fun startTuneNoiseSwitch() {
+        switchTargetLoaded = false
+        if (!AudioFx.tuneNoiseEnabled) return
+        tuneNoiseHold = true
+        TuneNoise.start(application, effectiveBaseVolume(), _ui.value.tuneNoiseVolume)
+        val c = controller ?: return
+        if (!c.isPlaying) return
+        holdMuted = true
+        rampOldAudioToSilence(c)
+    }
+
+    /** 把当前出声的旧台在约 110ms 内压到 0（与沙沙 120ms 淡入交叉）；过渡期间 holdMuted 阻挡外部写入把旧台拉响 */
+    private fun rampOldAudioToSilence(c: MediaController) {
+        volumeRampJob?.cancel()
+        volumeRampJob = null
+        if (c.volume <= 0.01f) return
+        val from = c.volume
+        volumeRampJob = viewModelScope.launch {
+            for (step in 1..SWITCH_FADE_OUT_STEPS) {
+                runCatching { c.volume = from * AudioFxMath.fadeOutGain(step, SWITCH_FADE_OUT_STEPS) }
+                if (step < SWITCH_FADE_OUT_STEPS) delay(SWITCH_FADE_OUT_STEP_MS)
+            }
+        }
+    }
+
+    /** 新台的 item 是否已真正装载并成为当前项（用于区分旧流回调与新台出声） */
+    private fun switchNewItemActive(): Boolean {
+        if (!switchTargetLoaded) return false
+        val curId = controller?.currentMediaItem?.mediaId
+        val targetId = currentStation?.id
+        return curId == null || targetId == null || curId == targetId
+    }
+
+    private fun cancelVolumeRamp() {
+        volumeRampJob?.cancel()
+        volumeRampJob = null
+    }
+
+    /** 结束切台过渡 / 沙沙声：清 hold、解除旧台静音保护、取消斜坡（可选恢复基准音量）并刷新沙沙状态 */
+    private fun clearSwitchNoiseHold(restoreVolume: Boolean = true) {
+        tuneNoiseHold = false
+        switchTargetLoaded = false
+        holdMuted = false
+        cancelVolumeRamp()
+        if (restoreVolume) runCatching { controller?.volume = effectiveBaseVolume() }
+        syncTuneNoise()
     }
 
     /** 音量旋钮：在当前音量基础上增减 */
@@ -2501,11 +2747,26 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         sleepJob?.cancel()
         sleepJob = null
         if (minutes <= 0) {
+            sleepUntilMs = 0L
             _ui.update { it.copy(sleepRemainSec = null) }
-            controller?.volume = _ui.value.volume
+            volumeEpoch++
+            if (!holdMuted) {
+                cancelVolumeRamp()
+                controller?.volume = _ui.value.volume
+            }
+            if (TuneNoise.isRunning()) TuneNoise.setVolume(effectiveBaseVolume())
             return
         }
         val until = System.currentTimeMillis() + minutes * 60_000L
+        sleepUntilMs = until
+        // 重新设定定时（可能在上一段渐隐/切台淡出中）：取消旧淡出并恢复基准音量，避免音量长时间停在低值；
+        // 切台过渡静音旧台期间不取消斜坡、不把旧台拉响
+        volumeEpoch++
+        if (!holdMuted) {
+            cancelVolumeRamp()
+            controller?.volume = effectiveBaseVolume()
+        }
+        if (TuneNoise.isRunning()) TuneNoise.setVolume(effectiveBaseVolume())
         sleepJob = viewModelScope.launch {
             while (isActive) {
                 val remain = until - System.currentTimeMillis()
@@ -2513,15 +2774,31 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 _ui.update { it.copy(sleepRemainSec = ((remain + 999) / 1000).toInt()) }
                 // 最后 15 秒音量渐隐
                 if (remain <= 15_000) {
-                    controller?.volume = _ui.value.volume * (remain / 15_000f).coerceIn(0f, 1f)
+                    volumeEpoch++
+                    val f = _ui.value.volume * AudioFxMath.sleepFadeFactor(remain)
+                    if (!holdMuted) controller?.volume = f
+                    if (TuneNoise.isRunning()) TuneNoise.setVolume(f)
                 }
                 delay(500)
             }
+            // 到点停止：作废进行中的切台/淡出流程，避免停止后又被切台协程重新拉起
+            candToken++
+            playRun++
+            watchdog?.cancel()
+            bufferWatch?.cancel()
+            resetRetry()
+            tuneNoiseHold = false
+            switchTargetLoaded = false
+            holdMuted = false
+            cancelVolumeRamp()
+            volumeEpoch++
+            sleepUntilMs = 0L
             controller?.let { c ->
                 runCatching { c.stop() }
                 c.volume = _ui.value.volume
             }
             _ui.update { it.copy(sleepRemainSec = null, playback = Playback.IDLE, playbackNote = "") }
+            syncTuneNoise()
             messages.tryEmit("睡眠定时已到，已停止播放")
         }
     }
@@ -3660,6 +3937,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     put("surroundLevel", AudioFx.surroundLevel)
                     put("reverbEnabled", AudioFx.reverbEnabled)
                     put("reverbPreset", AudioFx.reverbPreset)
+                    put("tuneNoiseEnabled", AudioFx.tuneNoiseEnabled)
+                    put("tuneNoiseVolume", AudioFx.tuneNoiseVolume)
                 })
             }
         }
@@ -3687,6 +3966,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 surroundLevel = fx.optInt("surroundLevel", 0),
                 reverbEnabled = fx.optBoolean("reverbEnabled", false),
                 reverbPreset = fx.optInt("reverbPreset", 0),
+                tuneNoiseEnabled = fx.optBoolean("tuneNoiseEnabled", AudioFx.tuneNoiseEnabled),
+                tuneNoiseVolume = fx.optDouble("tuneNoiseVolume", AudioFx.tuneNoiseVolume.toDouble()).toFloat(),
             )
             _ui.update {
                 it.copy(
@@ -3701,8 +3982,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     surroundLevel = AudioFx.surroundLevel,
                     reverbEnabled = AudioFx.reverbEnabled,
                     reverbPreset = AudioFx.reverbPreset,
+                    tuneNoiseEnabled = AudioFx.tuneNoiseEnabled,
+                    tuneNoiseVolume = AudioFx.tuneNoiseVolume,
                 )
             }
+            TuneNoise.setLevel(AudioFx.tuneNoiseVolume)
+            // 备份把调谐声恢复为关闭时：若正处于切台过渡，结束过渡并恢复音量/停沙沙
+            if (!AudioFx.tuneNoiseEnabled && tuneNoiseHold) clearSwitchNoiseHold()
         }
     }
 
@@ -3778,6 +4064,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         RadioBridge.isFav = null
         RadioBridge.onToggle = null
         store.save()
+        tuneNoiseHold = false
+        switchTargetLoaded = false
+        holdMuted = false
+        cancelVolumeRamp()
+        TuneNoise.stop()
+        // 若恰在换台淡出/睡眠渐隐中途销毁：先把基准音量恢复再释放，避免后台服务一直处于静音/小音量
+        sleepUntilMs = 0L
+        runCatching { controller?.volume = effectiveBaseVolume() }
         runCatching { controller?.release() }
         controller = null
         super.onCleared()
