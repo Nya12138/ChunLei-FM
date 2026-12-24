@@ -19,6 +19,7 @@ import androidx.media3.session.SessionToken
 import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.DeadInfo
 import com.chunlei.radio.data.GeoLoc
+import com.chunlei.radio.data.GitHubUpdate
 import com.chunlei.radio.data.GlobalApi
 import com.chunlei.radio.data.CcshIptv
 import com.chunlei.radio.data.CnrSatellite
@@ -55,6 +56,7 @@ import com.chunlei.radio.data.WorldLoc
 import com.chunlei.radio.geo.GeoLocator
 import com.chunlei.radio.player.PlaybackService
 import com.chunlei.radio.player.AudioEq
+import com.chunlei.radio.player.AudioSpectrum
 import com.chunlei.radio.player.AudioFx
 import com.chunlei.radio.player.AudioFxMath
 import com.chunlei.radio.player.TuneCustomSound
@@ -197,6 +199,12 @@ data class UiState(
     val tuneNoiseOnInterrupt: Boolean = false,
     /** 自定义过渡声音显示名（空 = 使用默认沙沙声；本机文件，不随备份/蓝牙同步） */
     val tuneCustomSoundName: String = "",
+    /** GitHub 版本更新状态（管理页「版本更新」） */
+    val updateStatus: String = "",
+    val updateBusy: Boolean = false,
+    val updateProgress: Float = -1f,
+    val updateReadyPath: String = "",
+    val updateLatestTag: String = "",
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -234,6 +242,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var volumeRampJob: Job? = null
     /** 自定义过渡声音复制任务（重复选择时取消上一次，单飞） */
     private var customSoundJob: Job? = null
+    /** 版本更新检查/下载任务 */
+    private var updateJob: Job? = null
     private var cands: List<String> = emptyList()
     private var candIdx = 0
     private var pendingStation: Station? = null
@@ -1316,6 +1326,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 controller?.let { c ->
                     holdMuted = true
                     rampOldAudioToSilence(c)
+                    armMainTapSuppress()
                 }
                 _ui.update { st -> if (st.playback == Playback.LOADING) st else st.copy(playback = Playback.LOADING, playbackNote = "") }
                 syncTuneNoise()
@@ -1425,6 +1436,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             tuneNoiseHold = false
             holdMuted = false
             switchTargetLoaded = false
+            AudioSpectrum.setMainTapSuppressed(false)
             cancelVolumeRamp()
             runCatching { c.volume = effectiveBaseVolume() }
             _ui.update {
@@ -1777,6 +1789,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 cc.setMediaItem(item)
                 switchTargetLoaded = true
                 holdMuted = false
+                AudioSpectrum.setMainTapSuppressed(false)
                 cc.prepare()
                 cc.play()
                 cc.volume = effectiveBaseVolume()
@@ -2325,6 +2338,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(tuneNoiseEnabled = v) }
         if (!v) {
             if (tuneNoiseHold) clearSwitchNoiseHold()
+            AudioSpectrum.setMainTapSuppressed(false)
             stopTransitionSound()
         }
     }
@@ -2352,6 +2366,126 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(tuneNoiseOnInterrupt = v) }
         syncTuneNoise()
     }
+
+    // ============================================================ GitHub 版本更新（管理页「版本更新」）
+
+    /**
+     * 点击管理页「版本更新」：检查 GitHub 最新 Release；有新版本自动下载 APK（带进度），
+     * 已下载则直接调起安装；当前已是最新则提示。下载完自动尝试打开系统安装器。
+     */
+    fun checkAndDownloadUpdate(uiContext: android.content.Context? = null) {
+        if (_ui.value.updateBusy) return
+        updateJob?.cancel()
+        updateJob = viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    updateBusy = true, updateProgress = -1f,
+                    updateStatus = "正在检查 GitHub 最新 Release…",
+                )
+            }
+            try {
+                val rel = GitHubUpdate.fetchLatest()
+                if (rel == null) {
+                    // 检查失败但本地已有下载好的安装包：允许离线直接安装（自愈）
+                    val ready = _ui.value.updateReadyPath
+                    val rf = if (ready.isNotBlank()) java.io.File(ready) else null
+                    if (rf != null && rf.isFile) {
+                        val tag = _ui.value.updateLatestTag.ifBlank { "安装包" }
+                        markUpdateReady(
+                            rf,
+                            GitHubUpdate.ReleaseInfo(tag, tag, "", "", rf.name, rf.length()),
+                            uiContext,
+                        )
+                        return@launch
+                    }
+                    updateFail("检查更新失败：无法获取 GitHub Release（网络/仓库/资产异常）")
+                    return@launch
+                }
+                val cur = withContext(Dispatchers.IO) { GitHubUpdate.currentVersion(application) }
+                if (!GitHubUpdate.isNewerVersion(rel.tag, cur)) {
+                    withContext(Dispatchers.IO) { GitHubUpdate.clearDownloads(application) }
+                    _ui.update {
+                        it.copy(
+                            updateBusy = false, updateProgress = -1f, updateReadyPath = "",
+                            updateLatestTag = rel.tag,
+                            updateStatus = "已是最新版本 v${cur.ifBlank { "?" }}（GitHub 最新 ${rel.tag}）",
+                        )
+                    }
+                    messages.tryEmit("当前已是最新版本 v$cur")
+                    return@launch
+                }
+                val cached = withContext(Dispatchers.IO) { GitHubUpdate.cachedApk(application, rel) }
+                if (cached != null) {
+                    markUpdateReady(cached, rel, uiContext)
+                    return@launch
+                }
+                _ui.update {
+                    it.copy(
+                        updateStatus = "发现新版本 ${rel.tag}" +
+                            (if (rel.sizeBytes > 0) "（${fmtBytes(rel.sizeBytes)}）" else "") + "，开始下载…",
+                        updateProgress = 0f, updateReadyPath = "",
+                    )
+                }
+                val apk = GitHubUpdate.download(application, rel) { done, total ->
+                    val p = if (total > 0) (done.toFloat() / total).coerceIn(0f, 1f) else -1f
+                    _ui.update { st ->
+                        if (!st.updateBusy) st
+                        else st.copy(
+                            updateProgress = p,
+                            updateStatus = if (p >= 0f) "正在下载 ${rel.tag} · ${(p * 100).toInt()}%" else "正在下载 ${rel.tag}…",
+                        )
+                    }
+                }
+                if (apk == null) {
+                    updateFail("下载更新失败：请检查网络后重试")
+                    return@launch
+                }
+                markUpdateReady(apk, rel, uiContext)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                updateFail("更新失败：请稍后重试")
+            }
+        }
+    }
+
+    private fun updateFail(msg: String) {
+        _ui.update { it.copy(updateBusy = false, updateProgress = -1f, updateStatus = msg) }
+        messages.tryEmit(msg)
+    }
+
+    private fun markUpdateReady(
+        apk: java.io.File,
+        rel: GitHubUpdate.ReleaseInfo,
+        uiContext: android.content.Context? = null,
+    ) {
+        val res = GitHubUpdate.launchInstall(uiContext ?: application, apk)
+        val note = when (res) {
+            GitHubUpdate.InstallResult.LAUNCHED -> "已下载 ${rel.tag}，正在打开系统安装器…"
+            GitHubUpdate.InstallResult.NEED_PERMISSION -> "已下载 ${rel.tag}，请允许「安装未知应用」后点击「安装更新」"
+            GitHubUpdate.InstallResult.MISSING -> "安装包不完整，请重新检查更新"
+            GitHubUpdate.InstallResult.FAILED -> "已下载 ${rel.tag}，点击「安装更新」重试"
+        }
+        _ui.update {
+            it.copy(
+                updateBusy = false, updateProgress = 1f,
+                updateReadyPath = if (res == GitHubUpdate.InstallResult.MISSING) "" else apk.absolutePath,
+                updateLatestTag = rel.tag, updateStatus = note,
+            )
+        }
+        messages.tryEmit(note)
+    }
+
+    /** 管理页「版本更新」按钮：检查 GitHub 最新 Release；有新版自动下载；已下载则复核 tag 后调起安装（离线可直接装已有包） */
+    fun onUpdateButtonClick(context: android.content.Context) {
+        if (_ui.value.updateBusy) return
+        checkAndDownloadUpdate(context)
+    }
+
+    private fun fmtBytes(b: Long): String =
+        if (b >= 1024L * 1024) String.format(java.util.Locale.US, "%.1f MB", b / 1024f / 1024f)
+        else if (b >= 1024L) String.format(java.util.Locale.US, "%.0f KB", b / 1024f)
+        else "$b B"
 
     /** 选择自定义过渡声音文件（复制到应用内部存储，替换默认沙沙声；仅本机有效，不随备份/蓝牙同步） */
     fun setCustomTuneSound(uri: android.net.Uri) {
@@ -2699,6 +2833,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 tuneNoiseHold = false
                 switchTargetLoaded = false
                 holdMuted = false
+                AudioSpectrum.setMainTapSuppressed(false)
                 cancelVolumeRamp()
                 c?.pause()
                 runCatching { c?.volume = effectiveBaseVolume() } // 先暂停再恢复音量，避免旧台在暂停瞬间冒声
@@ -2750,6 +2885,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         tuneNoiseHold = false
         switchTargetLoaded = false
         holdMuted = false
+        AudioSpectrum.setMainTapSuppressed(false)
         cancelVolumeRamp()
         PlaybackService.updateProgramText(null)
         resetRetry()
@@ -2813,11 +2949,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (custom != null && !TuneCustomSound.failedFor(custom.absolutePath)) {
             TuneNoise.stop()
             TuneCustomSound.start(application, custom.absolutePath, effectiveBaseVolume(), s.tuneNoiseVolume)
-            // prepare 失败（格式损坏/不支持）时没有回调：短延迟复查一次，失败则立即回退默认沙沙
+            // prepare/播放失败可能异步到达（onPlayerError）：分段延迟复查，失败则回退默认沙沙
             val path = custom.absolutePath
             viewModelScope.launch {
-                delay(250)
-                if (TuneCustomSound.failedFor(path) && _ui.value.tuneNoiseEnabled) syncTuneNoise()
+                for (step in longArrayOf(250L, 600L, 1200L, 2600L)) {
+                    delay(step)
+                    if (TuneCustomSound.failedFor(path)) {
+                        if (_ui.value.tuneNoiseEnabled) syncTuneNoise()
+                        break
+                    }
+                }
             }
         } else {
             // 未设置/文件丢失/该文件已确认无法播放（格式损坏）→ 回退默认合成沙沙声
@@ -2834,6 +2975,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 点击切台立即开始过渡：过渡声淡入 + 旧台淡出（交叉衔接，不等取流/测速） */
     private fun startTuneNoiseSwitch() {
         switchTargetLoaded = false
+        AudioSpectrum.setMainTapSuppressed(false)
         if (!AudioFx.tuneNoiseEnabled) return
         tuneNoiseHold = true
         startTransitionSound()
@@ -2841,6 +2983,19 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         if (!c.isPlaying) return
         holdMuted = true
         rampOldAudioToSilence(c)
+        armMainTapSuppress()
+    }
+
+    private var tapSuppressToken = 0
+
+    /** 旧台淡出约需 110ms；淡出后若仍在切台过渡/取流等待，暂停主播放器采点，避免已静音旧台贡献频谱 */
+    private fun armMainTapSuppress() {
+        if (!tuneNoiseHold || !holdMuted) return
+        val token = ++tapSuppressToken
+        viewModelScope.launch {
+            delay(SWITCH_FADE_OUT_STEPS * SWITCH_FADE_OUT_STEP_MS)
+            if (token == tapSuppressToken && tuneNoiseHold && holdMuted) AudioSpectrum.setMainTapSuppressed(true)
+        }
     }
 
     /** 把当前出声的旧台在约 110ms 内压到 0（与沙沙 120ms 淡入交叉）；过渡期间 holdMuted 阻挡外部写入把旧台拉响 */
@@ -2875,6 +3030,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         tuneNoiseHold = false
         switchTargetLoaded = false
         holdMuted = false
+        AudioSpectrum.setMainTapSuppressed(false)
         cancelVolumeRamp()
         if (restoreVolume) runCatching { controller?.volume = effectiveBaseVolume() }
         syncTuneNoise()
@@ -2967,6 +3123,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             tuneNoiseHold = false
             switchTargetLoaded = false
             holdMuted = false
+            AudioSpectrum.setMainTapSuppressed(false)
             cancelVolumeRamp()
             volumeEpoch++
             sleepUntilMs = 0L
@@ -4262,6 +4419,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         tuneNoiseHold = false
         switchTargetLoaded = false
         holdMuted = false
+        AudioSpectrum.setMainTapSuppressed(false)
         cancelVolumeRamp()
         TuneNoise.stop()
         TuneCustomSound.stop()

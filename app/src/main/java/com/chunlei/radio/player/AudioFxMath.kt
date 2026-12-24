@@ -142,6 +142,17 @@ object AudioFxMath {
     fun sleepFadeFactor(remainMs: Long): Float = (remainMs / 15_000f).coerceIn(0f, 1f)
 
     /**
+     * 频谱时间对齐：估算系统输出额外延迟（系统硬件输出 latency + 蓝牙追加约 180ms）。
+     * Media3 DefaultAudioSink PCM 缓冲最小 250ms（MIN_PCM_BUFFER_DURATION_US=250000），另加这部分。
+     */
+    fun estimateOutputExtraMs(systemLatencyMs: Int, bluetooth: Boolean): Int =
+        systemLatencyMs.coerceIn(0, 200) + if (bluetooth) 180 else 0
+
+    /** 主播放器 PCM 采点到实际出声的延迟估算：250ms 缓冲 + 系统额外延迟 */
+    fun estimateTapLatencyMs(systemLatencyMs: Int, bluetooth: Boolean): Int =
+        250 + estimateOutputExtraMs(systemLatencyMs, bluetooth)
+
+    /**
      * LUFS 版 AGC 目标增益：measured 不有限或低于/等于静音门（绝对门限 gateLufs）返回 null（冻结当前增益）；
      * 否则按 dB 差换算 10^((target - measured) / 20) 并限制在 [minGain, maxGain]。
      */

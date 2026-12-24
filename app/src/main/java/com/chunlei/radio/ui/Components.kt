@@ -452,11 +452,6 @@ fun EqMini(
     height: Dp = 12.dp,
     animating: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "eq")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(880, easing = LinearEasing), RepeatMode.Restart), label = "eqPhase",
-    )
     val spectrumState = LocalSpectrum.current
     Canvas(modifier.size(barWidth * 3 + 4.dp, height)) {
         val bw = barWidth.toPx()
@@ -474,7 +469,7 @@ fun EqMini(
                 for (k in from until to) s += spec[k]
                 (0.20f + 0.80f * (s / (to - from)).coerceIn(0f, 1f))
             } else if (animating) {
-                0.3f + 0.7f * abs(sin(phase * 6.2832f + i * 1.7f))
+                0.20f // 无真实频谱（静音/延迟起始期）保持低平，不再用假动画冒充
             } else {
                 0.45f + 0.2f * i
             }
@@ -496,7 +491,7 @@ fun LiveWave(theme: AppTheme, active: Boolean, loading: Boolean, modifier: Modif
     // 轻量相位：20fps 计时器替代 60fps 的 InfiniteTransition（不空转 Choreographer，也不在待机时耗电）
     val phase = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
     LaunchedEffect(active, loading) {
-        if (!active && !loading) return@LaunchedEffect
+        if (!loading) return@LaunchedEffect // phase 仅用于“加载中”明确示意，不再给普通播放兜底假动画
         val start = android.os.SystemClock.uptimeMillis()
         while (isActive) {
             phase.floatValue = ((android.os.SystemClock.uptimeMillis() - start) % 1600L) / 1600f
@@ -517,7 +512,8 @@ fun LiveWave(theme: AppTheme, active: Boolean, loading: Boolean, modifier: Modif
             val spec = spectrumState.value
             var specMax = 0f
             for (x in spec) if (x > specMax) specMax = x
-            val useReal = active && spec.size >= 2 && specMax > 0.012f
+            // 过渡加载期间也可能有真实频谱（沙沙/自定义过渡声）；有真实数据就显示真实频谱
+            val useReal = (active || loading) && spec.size >= 2 && specMax > 0.012f
             for (i in 0 until n) {
                 val base = 0.25f + 0.55f * abs(sin(i * 0.62f + 0.5f)) * (0.6f + 0.4f * abs(sin(i * 0.21f)))
                 val v = when {
@@ -531,7 +527,7 @@ fun LiveWave(theme: AppTheme, active: Boolean, loading: Boolean, modifier: Modif
                         val nb = (prev + mixed * 2f + spec[hi]) / 4f
                         (0.10f + 0.90f * nb).coerceIn(0.08f, 1f)
                     }
-                    active -> 0.12f + 0.18f * abs(sin(phase.floatValue * 6.2832f + i * 0.56f))
+                    active -> 0.07f // 真实静音/延迟起始期：低平不再摆动（与实际无声一致）
                     loading -> (0.18f + 0.5f * abs(sin(phase.floatValue * 6.2832f * 2f - i * 0.35f))).coerceIn(0.08f, 0.8f)
                     else -> base * 0.55f
                 }

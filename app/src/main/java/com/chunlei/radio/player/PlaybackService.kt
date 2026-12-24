@@ -211,6 +211,7 @@ class PlaybackService : MediaSessionService() {
         RadioBridge.player = null
         TuneNoise.stop()
         TuneCustomSound.stop()
+        AudioSpectrum.setMainTapSuppressed(false)
         runCatching { nudgePlayer?.dispose() }
         nudgePlayer = null
         mediaSession?.let { s ->

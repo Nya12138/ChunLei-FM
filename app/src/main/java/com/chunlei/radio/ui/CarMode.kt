@@ -1154,11 +1154,6 @@ private fun CarSpectrum(
     seed: Int = 0,
     amp: Float = 1f,
 ) {
-    val transition = rememberInfiniteTransition(label = "cwave")
-    val phase by transition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600, easing = LinearEasing), RepeatMode.Restart), label = "cwavePhase",
-    )
     val spectrumState = LocalSpectrum.current
     Canvas(modifier) {
         val n = bars.coerceAtLeast(1)
@@ -1183,7 +1178,7 @@ private fun CarSpectrum(
                     val nb = (prev + mixed * 2f + spec[hi]) / 4f
                     (0.10f + 0.90f * nb).coerceIn(0.08f, 1f)
                 }
-                live -> 0.12f + 0.18f * abs(sin(phase * 6.2832f + i * 0.56f))
+                live -> 0.08f // 无真实频谱（静音/延迟起始期）：低平不摆动，不再假动画冒充
                 else -> base * 0.55f
             }
             val h = (size.height * (v * amp)).coerceAtLeast(bw)

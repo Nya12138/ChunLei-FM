@@ -4,8 +4,8 @@
 
 ## 下载
 
-- **最新版本**：[v1.26.2 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
-- **直链 APK**：[ChunLei-radio-1.26.2.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.26.2/ChunLei-radio-1.26.2.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
+- **最新版本**：[v1.26.3 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
+- **直链 APK**：[ChunLei-radio-1.26.3.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.26.3/ChunLei-radio-1.26.3.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
 - 历史版本与版本说明见 [Releases](https://github.com/Nya12138/ChunLei-FM/releases)，完整变更记录见 [更新日志.md](更新日志.md)
 
 - **国内在线目录**：云听签名网关（32 省并发抓取去重 1228 台，含地市台）+ radio.m3u 699 台首屏保底 + 喜马拉雅直播 516 台；三源 24h 磁盘缓存，过期自动重拉，失败回退缓存不影响收藏台；云听/喜马拉雅台标与节目单随取随显
@@ -14,8 +14,9 @@
 - **四套通知中心常驻播放控制台**：每个主题一套紧凑双行 RemoteViews 布局与配色（波段/状态/地区 + 大频率/台名 + 上一个/播放暂停/下一个）；无频点台自动隐藏数字并放大台名
 - **播放队列跟随点播来源**：像音乐软件一样——在哪个页面/列表点的电台（首页芯片列表、中国页筛选、收藏、自定义、车机对应页、全球列表），上一台/下一台就在哪个列表内循环；切换页面不会改变队列，队列随本地状态持久化（重启续播后仍按原列表切换；隐藏/回收站台自动跳过；超 4000 条巨列表取以点播台为中心的环形窗口）
 - **低带宽抗缓冲**：测速时同时估计源码率（MP3/AAC 帧头、HLS 优先 AVERAGE-BANDWIDTH/分片大小÷时长），按「实测吞吐 ÷ 源码率 ≥ 1.5 倍余量」选源；带宽不足时自动选余量最高的低码率源，余量充足时优先高码率音质；交互/点播测速共享并发上限 4、后台全量同步/自动修复限 2 防探测互抢带宽；播放流出错允许失败次数统一降到 1（首次 0ms 重试 1 次，再失败尽快切下一候选源）
-- **真实音频频谱**：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
-- **全套软件音效链（参考 QQ 音乐 / 网易云音乐音效页 + RocoPlayer 信号链 / mastering chain 顺序）**：ExoPlayer 解码后 PCM 由单个 `AudioFxProcessor` 统一处理，顺序为 **10 段图形 EQ（31/62/125/250/500/1k/2k/4k/8k/16k Hz ±12dB，RBJ peaking biquad）→ BassBoost（~90Hz low-shelf，轻柔/适中/强劲 +3/+6/+9dB）→ 虚拟环绕声（M/S 展宽 / 环绕增强 + 约 9ms 反相串音 Haas，仅双声道）→ 混响（Schroeder 4 梳状 + 2 全通、高频阻尼、右声道去相关；房间/大厅/现场）→ 响度均衡（**BS.1770 K 加权 LUFS 感知响度 AGC**：**测量点钉在链最前端（输入侧，EQ/Bass/环绕/混响之前）** → 高频搁架 + RLB 高通预滤波测量 → 400ms 滑动窗均方和换算 LUFS（≥50ms 起测）→ 按目标 柔和 -16 / 标准 -15 / 强力 -14 LUFS 求增益，静音门 -41 LUFS；单声道按双声道复制计权 ×2、5.1/7.1 按 BS.1770 声道权重；低于 -70 LUFS 的静音块不计入）→ tanh 软限幅（始终在最后、严格以 ceiling 为上限）**；中间全 float 计算不经过 16-bit 量化，EQ/低音/环绕/混响增益都在限幅之前，不会出现「限幅后再被抬高削波」；全关→开启或任一效果组合变化时带 20ms 干湿交叉淡变（全关直接直通）。原系统 Equalizer 已移除（App 内处理链跨源一致；蓝牙耳机/系统 Dolby 等下游音效仍可能生效）；设置持久化在 `chunlei_eq` / `chunlei_loudness` / `chunlei_fx`（旧 5 段 EQ 自动迁移 10 段），**整库导出/导入与蓝牙同步（全部内容）包含音效设置**，开关/档位/滑杆即时生效。测量点前移后（输入侧），音效（EQ/Bass/环绕/混响）不再影响测得的台间响度，其电平变化直接体现在输出（可能高于目标 LUFS，由末端软限幅 ceiling 兜底；强力档 +12dB 叠加较大 EQ/Bass 正增益会更频繁/持续触发限幅）。**换台淡入淡出**：切台/切源时旧流约 120ms 渐隐（`controller.volume` 斜坡），新流由 `AudioFxProcessor` 在 `onConfigure/onFlush/onReset` 后约 200ms 线性淡入（作用于最终输出，音效全关也生效，覆盖通知/车机等所有换流路径）；关闭调谐沙沙声（旧方案）时手动拖音量/睡眠渐隐让淡出让位；视图层销毁后的纯后台兜底切台（`RadioBridge`）只有新流处理器淡入、无旧流淡出与沙沙声。**切台/缓冲留白的调频沙沙声（可开关，默认开）**：独立 `AudioTrack` 带通白噪+慢起伏+静电爆点（`player/TuneNoise.kt`，约 120ms 淡入/淡出）；点击切台立即「旧台淡出 ∥ 沙沙淡入」交叉，取流/测速/缓冲/自动重试期间持续沙沙，新台真正出声瞬间「沙沙淡出 ∥ 新台淡入」再次交叉；播放中缓冲留白同样填补；暂停/停止/报错不播；音量跟随应用音量；开关在音效弹层「调谐」页签（`chunlei_fx.tune_noise`，并入备份/蓝牙），关闭即回退「旧台淡出→安静等待→新台淡入」；**沙沙声大小可在「调谐」页签用百分比滑杆调节（0–100%，默认 50%；以旧标定 15% 的正常沙沙音量标定为新 50%，新 100% = 旧 30%；实际音量 = 合成基准 × 标定(滑块) × 应用总音量（内滑杆/睡眠渐隐）× 系统媒体音量；`chunlei_fx.tune_noise_volume`，并入备份/蓝牙，旧存值自动换算）；「沙沙起伏感」滑杆 0–100%（默认 50% ≈ 原手感 0.55~1.0 倍起伏；0=平稳、100%≈0.1~1.0 明显起伏；`chunlei_fx.tune_noise_flutter`，并入备份/蓝牙，仅作用默认合成沙沙）；「过渡声音」可点「更换声音」从系统文件选择器选本机音频（`TuneCustomSound` 独立 MediaPlayer 循环 + 约 120ms 淡入/淡出，音量=应用总音量×过渡声大小（原音量 0–100%），每次更换写入唯一文件 `filesDir/tune_custom_sound_<时间戳>_<随机>.<扩展名>`，边读边限 32MB、原子改名、成功后才删旧文件，无法播放的源自动回退默认沙沙；仅本机有效、不随备份/蓝牙传输），「恢复默认」切回合成沙沙**；开启沙沙时切台过渡期间旧台保持静音（手动拖音量/睡眠渐隐只作用于沙沙，不会把旧台拉响；暂停/媒体键/焦点丢失/拔耳机立即结束过渡）；**「播放中断时补沙沙声」开关默认关：只在切台/换源过渡（含取流/测速与切台后的自动重试）播放过渡声，播放中网络中断/缓冲留白保持安静；打开后任何留白都补过渡声**（`chunlei_fx.tune_noise_on_interrupt`，并入备份/蓝牙）；调谐为独立过渡开关（不计入顶部当前音效汇总/「全部关闭」）
+- **真实音频频谱（延迟对齐）**：PCM 采点经 AudioTrack 前采样，用「可听时间」历史环扣除 Media3 PCM 缓冲（≥250ms）+ 系统/蓝牙输出延迟后再显示，UI 30fps 读取并帧间插值；过渡期间静态沙沙与自定义过渡声的真实 PCM 也喂入同一频谱，无真实数据时不再用假动画冒充：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
+- **应用内版本更新（管理页 → 版本更新 · GitHub Release）**：点击自动检查 `Nya12138/ChunLei-FM` 最新 Release；已最新则提示，发现新版自动下载 APK 到 `filesDir/updates/`（进度条、ZIP 魔数校验、原子改名、≤200MB、复用已下载）并自动打开系统安装器（`FileProvider`，Android 8+ 未授权「安装未知应用」先跳系统设置，按钮变「安装更新」可再点）；仅 `REQUEST_INSTALL_PACKAGES` + FileProvider，无需存储权限
+- **全套软件音效链（参考 QQ 音乐 / 网易云音乐音效页 + RocoPlayer 信号链 / mastering chain 顺序）**：ExoPlayer 解码后 PCM 由单个 `AudioFxProcessor` 统一处理，顺序为 **10 段图形 EQ（31/62/125/250/500/1k/2k/4k/8k/16k Hz ±12dB，RBJ peaking biquad）→ BassBoost（~90Hz low-shelf，轻柔/适中/强劲 +3/+6/+9dB）→ 虚拟环绕声（M/S 展宽 / 环绕增强 + 约 9ms 反相串音 Haas，仅双声道）→ 混响（Schroeder 4 梳状 + 2 全通、高频阻尼、右声道去相关；房间/大厅/现场）→ 响度均衡（**BS.1770 K 加权 LUFS 感知响度 AGC**：**测量点钉在链最前端（输入侧，EQ/Bass/环绕/混响之前）** → 高频搁架 + RLB 高通预滤波测量 → 400ms 滑动窗均方和换算 LUFS（≥50ms 起测）→ 按目标 柔和 -16 / 标准 -15 / 强力 -14 LUFS 求增益，静音门 -41 LUFS；单声道按双声道复制计权 ×2、5.1/7.1 按 BS.1770 声道权重；低于 -70 LUFS 的静音块不计入）→ tanh 软限幅（始终在最后、严格以 ceiling 为上限）**；中间全 float 计算不经过 16-bit 量化，EQ/低音/环绕/混响增益都在限幅之前，不会出现「限幅后再被抬高削波」；全关→开启或任一效果组合变化时带 20ms 干湿交叉淡变（全关直接直通）。原系统 Equalizer 已移除（App 内处理链跨源一致；蓝牙耳机/系统 Dolby 等下游音效仍可能生效）；设置持久化在 `chunlei_eq` / `chunlei_loudness` / `chunlei_fx`（旧 5 段 EQ 自动迁移 10 段），**整库导出/导入与蓝牙同步（全部内容）包含音效设置**，开关/档位/滑杆即时生效。测量点前移后（输入侧），音效（EQ/Bass/环绕/混响）不再影响测得的台间响度，其电平变化直接体现在输出（可能高于目标 LUFS，由末端软限幅 ceiling 兜底；强力档 +12dB 叠加较大 EQ/Bass 正增益会更频繁/持续触发限幅）。**换台淡入淡出**：切台/切源时旧流约 120ms 渐隐（`controller.volume` 斜坡），新流由 `AudioFxProcessor` 在 `onConfigure/onFlush/onReset` 后约 200ms 线性淡入（作用于最终输出，音效全关也生效，覆盖通知/车机等所有换流路径）；关闭调谐沙沙声（旧方案）时手动拖音量/睡眠渐隐让淡出让位；视图层销毁后的纯后台兜底切台（`RadioBridge`）只有新流处理器淡入、无旧流淡出与沙沙声。**切台/缓冲留白的调频沙沙声（可开关，默认开）**：独立 `AudioTrack` 带通白噪+慢起伏+静电爆点（`player/TuneNoise.kt`，约 120ms 淡入/淡出）；点击切台立即「旧台淡出 ∥ 沙沙淡入」交叉，取流/测速/缓冲/自动重试期间持续沙沙，新台真正出声瞬间「沙沙淡出 ∥ 新台淡入」再次交叉；播放中缓冲留白同样填补；暂停/停止/报错不播；音量跟随应用音量；开关在音效弹层「调谐」页签（`chunlei_fx.tune_noise`，并入备份/蓝牙），关闭即回退「旧台淡出→安静等待→新台淡入」；**沙沙声大小可在「调谐」页签用百分比滑杆调节（0–100%，默认 50%；以旧标定 15% 的正常沙沙音量标定为新 50%，新 100% = 旧 30%；实际音量 = 合成基准 × 标定(滑块) × 应用总音量（内滑杆/睡眠渐隐）× 系统媒体音量；`chunlei_fx.tune_noise_volume`，并入备份/蓝牙，旧存值自动换算）；「沙沙起伏感」滑杆 0–100%（默认 50% ≈ 原手感 0.55~1.0 倍起伏；0=平稳、100%≈0.1~1.0 明显起伏；`chunlei_fx.tune_noise_flutter`，并入备份/蓝牙，仅作用默认合成沙沙）；「过渡声音」可点「更换声音」从系统文件选择器选本机音频（`TuneCustomSound` 独立 ExoPlayer 循环 + secondary 频谱旁路 + 约 120ms 淡入/淡出，音量=应用总音量×过渡声大小（原音量 0–100%），每次更换写入唯一文件 `filesDir/tune_custom_sound_<时间戳>_<随机>.<扩展名>`，边读边限 32MB、原子改名、成功后才删旧文件，无法播放的源自动回退默认沙沙；仅本机有效、不随备份/蓝牙传输），「恢复默认」切回合成沙沙**；开启沙沙时切台过渡期间旧台保持静音（手动拖音量/睡眠渐隐只作用于沙沙，不会把旧台拉响；暂停/媒体键/焦点丢失/拔耳机立即结束过渡）；**「播放中断时补沙沙声」开关默认关：只在切台/换源过渡（含取流/测速与切台后的自动重试）播放过渡声，播放中网络中断/缓冲留白保持安静；打开后任何留白都补过渡声**（`chunlei_fx.tune_noise_on_interrupt`，并入备份/蓝牙）；调谐为独立过渡开关（不计入顶部当前音效汇总/「全部关闭」）
 - **首页播放页音效入口（参考 QQ 音乐 / 网易云音乐）**：手机 Hero 的「**音效**」入口为播放控制行内的紧凑圆形图标按钮（自绘三柱均衡图标 + 开启圆点；未开启低对比、开启主题 accent 渐变底+描边），车机首页保留文字胶囊 `FxEntryButton`（自绘图标 +「音效」+ 圆点）；点击打开「音效」弹层：顶部状态条（圆点 + 当前音效汇总 + 轻量「全部关闭」胶囊）+ **分段式药丸 tabs**「均衡 / 低音 / 环绕 / 混响 / 响度 / 调谐」（选中药丸 accent 填充 + 过渡动画），每个分类一张渐变细分卡片——药丸动画开关 + 状态徽标 + 58dp 渐变档位选项卡卡片（选中圆点/高亮描边）+ 细胶囊预设 chips + 10 段滑杆/说明）。“**正在播放的节目条可点击**”（手机 Hero 与车机首页播放页）直接打开节目目录（今日/昨天/明天节目单），仅云听有节目表的电台可点（喜马拉雅 / 全球台 / 自定义台不参与）；管理页「音效 · EQ / 低音 / 环绕 / 混响 / 响度 / 调谐」卡片同步显示各音效与调谐状态
 - **车机模式（横屏大屏）**：屏幕宽 ≥ 600dp 且横屏自动进入；四套主题、六个页面，结构对齐手机端（首页=播放页，底栏整条播放控制，音量按钮弹滑条）
 - **蓝牙同步**：管理 → 蓝牙同步，两台设备通过蓝牙 RFCOMM 直传备份 JSON（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路等全部设置）
@@ -24,7 +25,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.26.2（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.26.3（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
@@ -167,6 +168,7 @@ WangLuoDianTai/
 │  ├─ data/YunTingCatalog.kt       # 云听官方签名网关目录（ytmsout.radio.cn，1228 台，MD5 签名）
 │  ├─ data/XimalayaApi.kt          # 喜马拉雅直播源：目录/详情流/台标/当前节目（516 台）
 │  ├─ data/StationIcon.kt          # 台标解析/缓存：内存48MB+活跃保活 → 磁盘320px JPEG LRU → 官方台标 → 图标库 → RB favicon
+│  ├─ data/GitHubUpdate.kt         # GitHub Release 版本更新：检查最新版本/下载 APK（进度+校验）/FileProvider 安装引导
 │  ├─ data/ProgramCache.kt         # 各台节目表缓存（program_schedule_cache.json）：每天首次冷启动更新 / 点击该台强刷
 │  ├─ data/BluetoothSync.kt        # 蓝牙同步：RFCOMM 发送/接收备份 JSON
 │  ├─ data/StationFormat.kt        # 频率/波段/副标题格式化（UI、通知、队列共用）
@@ -190,10 +192,10 @@ WangLuoDianTai/
 │     ├─ CarMode.kt                # 车机模式：首页(播放页)/中国/全球/收藏/自定义/管理
 │     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
 ├─ app/src/main/java/com/chunlei/radio/
-│  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动）
+│  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动；可听时间延迟对齐、过渡声 secondary 旁路、多源可听时间历史环）
 │  ├─ ui/EqSheet.kt                # 「音效」tabs 弹层：均衡/低音/环绕/混响/响度（药丸开关、档位卡片、滑杆）
 │  ├─ player/LoudnessEq.kt         # 统一音效处理器 AudioFxProcessor（10 段 EQ → BassBoost → 环绕 → 混响 → BS.1770 LUFS 响度 AGC → 软限幅）+ AudioLoudness 设置（-16/-15/-14 LUFS、静音门 -41 LUFS）
-│  ├─ player/TuneNoise.kt          # 切台/缓冲留白的收音机调频沙沙声（独立 AudioTrack，120ms 淡入淡出）+ TuneNoiseSynth.kt 纯 DSP（带通白噪/可调起伏/爆点，可单测）+ TuneCustomSound.kt 自定义过渡声音（独立 MediaPlayer 循环 + 淡入淡出）
+│  ├─ player/TuneNoise.kt          # 切台/缓冲留白的收音机调频沙沙声（独立 AudioTrack，120ms 淡入淡出）+ TuneNoiseSynth.kt 纯 DSP（带通白噪/可调起伏/爆点，可单测）+ TuneCustomSound.kt 自定义过渡声音（独立 ExoPlayer 循环 + secondary 频谱旁路 + 淡入淡出）
 │  ├─ player/LoudnessMeter.kt      # BS.1770 感知响度计（K 加权两级滤波 + 400ms 环形窗、-70 LUFS 静音块绝对门、≥50ms 起测；纯 Kotlin 可单测，配套 LoudnessMeterTest）
 │  ├─ player/AudioFx.kt            # 扩展音效设置：BassBoost / 虚拟环绕声 / 混响 档位与 ReverbConfig + 切台调谐声（tune_noise / 大小 / 起伏感 / 自定义过渡声文件记录，volatile 运行时快照）
 │  ├─ player/AudioFxMath.kt        # 音效纯数学（RBJ biquad/软限幅/BS.1770 K 加权系数与 LUFS 增益/声道权重/5→10 段迁移），配套 JUnit 单测 app/src/test/.../AudioFxMathTest.kt

@@ -196,6 +196,17 @@ class AudioFxMathTest {
     }
 
     @Test
+    fun spectrumLatencyEstimatesCoverSystemAndBluetooth() {
+        assertEquals(20, AudioFxMath.estimateOutputExtraMs(20, false))
+        assertEquals(30, AudioFxMath.estimateOutputExtraMs(30, false))
+        assertEquals(200, AudioFxMath.estimateOutputExtraMs(400, false)) // 系统延迟 clamp 到 200
+        assertEquals(0, AudioFxMath.estimateOutputExtraMs(-10, false))
+        assertEquals(200, AudioFxMath.estimateOutputExtraMs(20, true)) // 20 + 蓝牙 180
+        assertEquals(250 + 20, AudioFxMath.estimateTapLatencyMs(20, false))
+        assertEquals(250 + 200, AudioFxMath.estimateTapLatencyMs(20, true))
+    }
+
+    @Test
     fun migrate5To10KeepsFlatAndBoundsAndInterpolates() {
         val old = intArrayOf(62, 230, 910, 3600, 14000)
         val new = intArrayOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)

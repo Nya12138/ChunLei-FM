@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalContext
 import com.chunlei.radio.player.AudioSpectrum
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -20,14 +21,16 @@ private val DefaultSpectrumState = mutableStateOf(List(SPECTRUM_BINS) { 0f })
 val LocalSpectrum = staticCompositionLocalOf<State<List<Float>>> { DefaultSpectrumState }
 
 /**
- * 每 ~33ms 从 [AudioSpectrum] 取一次真实频谱。
- * active=false 时做快速淡出归零，避免残留满格条。
+ * 每 ~33ms（30fps）从 [AudioSpectrum] 取一次真实频谱（内部已按输出延迟做可听时间对齐 + 帧间插值）。
+ * 每次激活时按当前音频路由重估输出延迟；active=false 时快速淡出归零。
  */
 @Composable
 fun rememberLiveSpectrum(active: Boolean): State<List<Float>> {
     val state = remember { mutableStateOf(List(SPECTRUM_BINS) { 0f }) }
+    val ctx = LocalContext.current
     LaunchedEffect(active) {
         val arr = FloatArray(SPECTRUM_BINS)
+        AudioSpectrum.configureOutputLatency(ctx)
         AudioSpectrum.setActive(active)
         if (!active) {
             var cur = state.value
@@ -41,10 +44,12 @@ fun rememberLiveSpectrum(active: Boolean): State<List<Float>> {
             state.value = List(SPECTRUM_BINS) { 0f }
             return@LaunchedEffect
         }
+        var tick = 0
         while (isActive) {
             AudioSpectrum.read(arr)
             state.value = List(SPECTRUM_BINS) { i -> arr[i] }
-            delay(66) // 15fps：频谱观感够顺滑，重绘与主线程唤醒次数约为原来的 1/2
+            if (tick++ % 60 == 0) AudioSpectrum.configureOutputLatency(ctx) // 约每 2s 复核蓝牙/路由延迟
+            delay(33) // 30fps：降低阶梯感
         }
     }
     return state

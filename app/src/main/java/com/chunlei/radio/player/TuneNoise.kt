@@ -80,6 +80,8 @@ object TuneNoise {
                 TuneNoiseSynth.SR, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT,
             )
             val bufBytes = maxOf(minBuf, FRAMES * 2 * 2)
+            // AudioTrack 缓冲时长（帧数=bytes/2，16-bit 单声道）：用于把沙沙声样本按“实际可听时间”喂给频谱
+            val noiseBufferMs = ((bufBytes / 2L) * 1000L / TuneNoiseSynth.SR).toInt()
             val attr = AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
@@ -117,6 +119,8 @@ object TuneNoise {
                     want = false
                     break
                 }
+                // 真实输出样本喂给频谱（按 AudioTrack 缓冲+系统延迟记可听时间），过渡期间频谱与沙沙声同步
+                AudioSpectrum.feedNoise(buf, FRAMES, TuneNoiseSynth.SR, noiseBufferMs)
             }
         } catch (_: Throwable) {
             // 音频输出不可用（被占用/服务异常等）时静默失败并停止请求，不影响播放、不无限重启

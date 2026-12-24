@@ -1046,6 +1046,11 @@ fun ManagePage(
         }
         // 主题
         item(key = "theme") { ThemeChooserCard(theme, state.theme, { vm.setTheme(it) }) }
+        // 版本更新（GitHub Release：检查到新版本自动下载 APK 并引导安装）
+        item(key = "update") {
+            val ctx = LocalContext.current
+            UpdateCard(theme, state, onAction = { vm.onUpdateButtonClick(ctx) })
+        }
         // 作者信息（内嵌）
         item(key = "author") { AuthorCard(theme, onCopyQq) }
         // 说明
@@ -1069,6 +1074,48 @@ fun ManagePage(
                 )
             }
         }
+    }
+}
+
+/** 版本更新（管理页）：点击检查 GitHub 最新 Release；发现新版本自动下载 APK，完成后引导打开系统安装器 */
+@Composable
+private fun UpdateCard(theme: AppTheme, state: UiState, onAction: () -> Unit) {
+    val ctx = LocalContext.current
+    val curVersion = remember {
+        runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
+    }
+    ManageCard(theme, "版本更新", subtitle = "GitHub Release") {
+        val status = state.updateStatus.ifBlank {
+            "当前版本 v${curVersion.ifEmpty { "?" }} · 点击「版本更新」检查 GitHub 最新 Release；发现新版本会自动下载安装包并打开系统安装器。"
+        }
+        Text(status, color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp)
+        if (state.updateBusy && state.updateProgress >= 0f) {
+            Spacer(Modifier.height(8.dp))
+            val frac = state.updateProgress.coerceIn(0f, 1f)
+            Box(
+                Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp))
+                    .background(theme.muted.copy(alpha = 0.22f)),
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(frac).height(5.dp).clip(RoundedCornerShape(3.dp))
+                        .background(Brush.horizontalGradient(listOf(theme.accent, theme.accent2))),
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        val ready = state.updateReadyPath.isNotBlank()
+        val label = when {
+            state.updateBusy && state.updateProgress >= 0f -> "下载中 ${(state.updateProgress * 100f).toInt()}%"
+            state.updateBusy && state.updateStatus.contains("下载") -> "下载中…"
+            state.updateBusy -> "正在检查更新…"
+            ready -> "安装更新（${state.updateLatestTag.ifBlank { "新版本" }}）"
+            else -> "版本更新（检查并下载）"
+        }
+        ThemedButton(
+            theme, label, Modifier.fillMaxWidth(),
+            if (ready) BtnTone.PRIMARY else BtnTone.SECONDARY,
+            enabled = !state.updateBusy, height = 42.dp, onClick = onAction,
+        )
     }
 }
 

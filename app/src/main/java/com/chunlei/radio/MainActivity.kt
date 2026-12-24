@@ -138,7 +138,8 @@ class MainActivity : ComponentActivity() {
                     lifecycleOwner.lifecycle.addObserver(obs)
                     onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
                 }
-                val spectrum = rememberLiveSpectrum(active = state.playback == Playback.PLAYING && resumed)
+                val spectrumActive = (state.playback == Playback.PLAYING || state.playback == Playback.LOADING) && resumed
+                val spectrum = rememberLiveSpectrum(active = spectrumActive)
                 CompositionLocalProvider(LocalAppTheme provides theme, LocalSpectrum provides spectrum) {
                     ProgramClock.Ticker() // 30s 节拍刷新今天/当前分钟：列表节目过期/跨午夜显示自动重组
                     AppRoot(vm)
