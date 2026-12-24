@@ -4,8 +4,8 @@
 
 ## 下载
 
-- **最新版本**：[v1.24.3 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
-- **直链 APK**：[ChunLei-radio-1.24.3.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.24.3/ChunLei-radio-1.24.3.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
+- **最新版本**：[v1.25.0 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
+- **直链 APK**：[ChunLei-radio-1.25.0.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.25.0/ChunLei-radio-1.25.0.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
 - 历史版本与版本说明见 [Releases](https://github.com/Nya12138/ChunLei-FM/releases)，完整变更记录见 [更新日志.md](更新日志.md)
 
 - **国内在线目录**：云听签名网关（32 省并发抓取去重 1228 台，含地市台）+ radio.m3u 699 台首屏保底 + 喜马拉雅直播 516 台；三源 24h 磁盘缓存，过期自动重拉，失败回退缓存不影响收藏台；云听/喜马拉雅台标与节目单随取随显
@@ -15,6 +15,8 @@
 - **播放队列跟随点播来源**：像音乐软件一样——在哪个页面/列表点的电台（首页芯片列表、中国页筛选、收藏、自定义、车机对应页、全球列表），上一台/下一台就在哪个列表内循环；切换页面不会改变队列，队列随本地状态持久化（重启续播后仍按原列表切换；隐藏/回收站台自动跳过；超 4000 条巨列表取以点播台为中心的环形窗口）
 - **低带宽抗缓冲**：测速时同时估计源码率（MP3/AAC 帧头、HLS 优先 AVERAGE-BANDWIDTH/分片大小÷时长），按「实测吞吐 ÷ 源码率 ≥ 1.5 倍余量」选源；带宽不足时自动选余量最高的低码率源，余量充足时优先高码率音质；交互/点播测速共享并发上限 4、后台全量同步/自动修复限 2 防探测互抢带宽；播放流出错允许失败次数统一降到 1（首次 0ms 重试 1 次，再失败尽快切下一候选源）
 - **真实音频频谱**：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
+- **全套软件音效链（参考 QQ 音乐 / 网易云音乐音效页 + RocoPlayer 信号链 / mastering chain 顺序）**：ExoPlayer 解码后 PCM 由单个 `AudioFxProcessor` 统一处理，顺序为 **10 段图形 EQ（31/62/125/250/500/1k/2k/4k/8k/16k Hz ±12dB，RBJ peaking biquad）→ BassBoost（~90Hz low-shelf，轻柔/适中/强劲 +3/+6/+9dB）→ 虚拟环绕声（M/S 展宽 / 环绕增强 + 约 9ms 反相串音 Haas，仅双声道）→ 混响（Schroeder 4 梳状 + 2 全通、高频阻尼、右声道去相关；房间/大厅/现场）→ 响度均衡（RMS AGC + 静音门，柔和/标准/强力）→ tanh 软限幅（始终在最后、严格以 ceiling 为上限）**；中间全 float 计算不经过 16-bit 量化，EQ/低音/环绕/混响增益都在限幅之前，不会出现「限幅后再被抬高削波」；全关→开启或任一效果组合变化时带 20ms 干湿交叉淡变（全关直接直通）。原系统 Equalizer 已移除（App 内处理链跨源一致；蓝牙耳机/系统 Dolby 等下游音效仍可能生效）；设置持久化在 `chunlei_eq` / `chunlei_loudness` / `chunlei_fx`（旧 5 段 EQ 自动迁移 10 段），**整库导出/导入与蓝牙同步（全部内容）包含音效设置**，开关/档位/滑杆即时生效
+- **首页播放页音效入口（参考 QQ 音乐 / 网易云音乐）**：手机 Hero 与车机首页只留一个「**音效**」入口（开启时显示当前状态，如「音效 · 标准」「音效 · 流行」「音效 · 低音适中」；点击打开「音效」弹层：顶部**横向分类 tabs**「均衡 / 低音 / 环绕 / 混响 / 响度」+ 当前音效汇总 + 一键「全部关闭」，每个分类一张分区卡片——药丸动画开关 + 状态徽标 + 档位选项卡卡片 + 10 段滑杆/预设 chips/说明）。“**正在播放的节目条可点击**”（手机 Hero 与车机首页播放页）直接打开节目目录（今日/昨天/明天节目单），仅云听有节目表的电台可点（喜马拉雅 / 全球台 / 自定义台不参与）；管理页「音效 · EQ / 低音 / 环绕 / 混响 / 响度」卡片同步显示各音效状态
 - **车机模式（横屏大屏）**：屏幕宽 ≥ 600dp 且横屏自动进入；四套主题、六个页面，结构对齐手机端（首页=播放页，底栏整条播放控制，音量按钮弹滑条）
 - **蓝牙同步**：管理 → 蓝牙同步，两台设备通过蓝牙 RFCOMM 直传备份 JSON（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路等全部设置）
 - **频率可信且可自设**：只展示数据源真实标注的 FM/AM 频点（无频点不显示任何数字）；用户可为任意电台手动设置/清除频点
@@ -22,7 +24,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.24.3（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.25.0（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
@@ -189,6 +191,10 @@ WangLuoDianTai/
 │     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
 ├─ app/src/main/java/com/chunlei/radio/
 │  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动）
+│  ├─ ui/EqSheet.kt                # 「音效」tabs 弹层：均衡/低音/环绕/混响/响度（药丸开关、档位卡片、滑杆）
+│  ├─ player/LoudnessEq.kt         # 统一音效处理器 AudioFxProcessor（10 段 EQ → BassBoost → 环绕 → 混响 → 响度 AGC → 软限幅）+ AudioLoudness 设置
+│  ├─ player/AudioFx.kt            # 扩展音效设置：BassBoost / 虚拟环绕声 / 混响 档位与 ReverbConfig（volatile 运行时快照）
+│  ├─ player/AudioFxMath.kt        # 音效纯数学（RBJ biquad/软限幅/AGC 目标/5→10 段迁移），配套 JUnit 单测 app/src/test/.../AudioFxMathTest.kt
 │  ├─ ui/Spectrum.kt               # LocalSpectrum + 33ms 轮询
 │  ├─ ui/StationCards.kt           # 首页横向大卡片（四套主题；实时频谱）
 ├─ app/src/main/res/

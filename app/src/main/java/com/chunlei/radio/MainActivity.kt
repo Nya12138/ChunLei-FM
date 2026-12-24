@@ -383,6 +383,7 @@ fun AppRoot(vm: RadioViewModel) {
                 onLocate = onLocate,
                 onPickProvince = { prov -> vm.setGeoManual(prov) },
                 onOpenEq = { sheet = Sheet.Eq },
+                onOpenEpg = { st -> vm.clearRowMenuHint(); sheet = Sheet.Epg(st) },
                 onPickFile = {
                     runCatching { filePickLauncher.launch(arrayOf("*/*")) }
                         .onFailure { toast = "没有可用的文件选择器" }
@@ -405,6 +406,8 @@ fun AppRoot(vm: RadioViewModel) {
                             onOpenRecent = { tab = "fav" },
                             onCustomizeChips = { sheet = Sheet.HomeChipsEdit },
                             onOpenLines = { sheet = Sheet.Lines(it) },
+                            onOpenEq = { sheet = Sheet.Eq },
+                            onOpenEpg = { st -> vm.clearRowMenuHint(); sheet = Sheet.Epg(st) },
                             onLocate = onLocate,
                             onPickProvince = { prov -> vm.setGeoManual(prov) },
                             onOpenAll = { tab = "all" },

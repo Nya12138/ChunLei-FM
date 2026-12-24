@@ -55,6 +55,8 @@ import com.chunlei.radio.data.WorldLoc
 import com.chunlei.radio.geo.GeoLocator
 import com.chunlei.radio.player.PlaybackService
 import com.chunlei.radio.player.AudioEq
+import com.chunlei.radio.player.AudioFx
+import com.chunlei.radio.player.AudioLoudness
 import com.chunlei.radio.player.RadioBridge
 import com.chunlei.radio.probe.LinkProbe
 import com.chunlei.radio.theme.LauncherIcons
@@ -158,12 +160,22 @@ data class UiState(
     /** 当前节目起止分钟（自 00:00 算，-1 表示无）供进度条使用 */
     val nowProgStart: Int = -1,
     val nowProgEnd: Int = -1,
-    /** 各电台的节目表缓存（key = "台id|日子类型"；每天第一次冷启动刷新一次、点击/切台强制刷新） */
+    /** 各电台的节目表缓存（key = "台id|日期"；每天第一次冷启动刷新一次、点击/切台强制刷新） */
     val schedules: Map<String, StationSchedule> = emptyMap(),
-    /** 均衡器：开关 / 预设（-1 自定义）/ 5 段参考增益 dB（62 / 230 / 910 / 3600 / 14000 Hz） */
+    /** 均衡器：开关 / 预设（-1 自定义）/ 10 段参考增益 dB（31Hz~16kHz） */
     val eqEnabled: Boolean = false,
     val eqPreset: Int = 0,
-    val eqBands: List<Int> = listOf(0, 0, 0, 0, 0),
+    val eqBands: List<Int> = List(10) { 0 },
+    /** 响度均衡（软件 RMS AGC + 软限幅）：开关与预设（0 柔和 / 1 标准 / 2 强力） */
+    val loudnessEnabled: Boolean = false,
+    val loudnessLevel: Int = 1,
+    /** 扩展音效：BassBoost / 虚拟环绕声 / 混响（开关 + 档位） */
+    val bassEnabled: Boolean = false,
+    val bassLevel: Int = 1,
+    val surroundEnabled: Boolean = false,
+    val surroundLevel: Int = 0,
+    val reverbEnabled: Boolean = false,
+    val reverbPreset: Int = 0,
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -613,6 +625,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         StationIcon.init(application)
+        AudioFx.init(application)
         CcshIptv.init(application)
         YunTingApi.init(application)
         YunTingCatalog.init(application)
@@ -633,6 +646,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     eqEnabled = AudioEq.isEnabled(application),
                     eqPreset = AudioEq.preset(application),
                     eqBands = AudioEq.bands(application).toList(),
+                    loudnessEnabled = AudioLoudness.isEnabled(application),
+                    loudnessLevel = AudioLoudness.levelOf(application),
+                    bassEnabled = AudioFx.bassEnabled,
+                    bassLevel = AudioFx.bassLevel,
+                    surroundEnabled = AudioFx.surroundEnabled,
+                    surroundLevel = AudioFx.surroundLevel,
+                    reverbEnabled = AudioFx.reverbEnabled,
+                    reverbPreset = AudioFx.reverbPreset,
                 )
             }
         }
@@ -2086,14 +2107,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun setEqEnabled(v: Boolean) {
         AudioEq.setEnabled(application, v)
         _ui.update { it.copy(eqEnabled = v) }
-        PlaybackService.applyEq()
     }
 
     fun setEqPreset(idx: Int) {
         AudioEq.setPreset(application, idx)
         _ui.update { it.copy(eqPreset = idx.coerceIn(0, AudioEq.PRESETS.lastIndex), eqBands = AudioEq.bands(application).toList(), eqEnabled = true) }
         AudioEq.setEnabled(application, true)
-        PlaybackService.applyEq()
     }
 
     fun setEqBand(index: Int, db: Int) {
@@ -2104,7 +2123,54 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         AudioEq.setBands(application, arr)
         if (!_ui.value.eqEnabled) AudioEq.setEnabled(application, true)
         _ui.update { it.copy(eqBands = cur.toList(), eqPreset = AudioEq.CUSTOM, eqEnabled = true) }
-        PlaybackService.applyEq()
+    }
+
+    // ------------------------------------------------------------ 响度均衡（软件 PCM 处理，实时生效；无需通知服务）
+
+    fun setLoudnessEnabled(v: Boolean) {
+        AudioLoudness.setEnabled(application, v)
+        _ui.update { it.copy(loudnessEnabled = v) }
+    }
+
+    fun setLoudnessLevel(lv: Int) {
+        val v = lv.coerceIn(0, 2)
+        AudioLoudness.setLevel(application, v)
+        _ui.update { it.copy(loudnessLevel = v, loudnessEnabled = true) }
+    }
+
+    // ------------------------------------------------------------ 扩展音效（BassBoost / 虚拟环绕声 / 混响；软件 PCM 链，实时生效）
+
+    fun setBassEnabled(v: Boolean) {
+        AudioFx.setBassEnabled(application, v)
+        _ui.update { it.copy(bassEnabled = v) }
+    }
+
+    fun setBassLevel(lv: Int) {
+        val v = lv.coerceIn(0, AudioFx.BASS_LABELS.lastIndex)
+        AudioFx.setBassLevel(application, v)
+        _ui.update { it.copy(bassLevel = v, bassEnabled = true) }
+    }
+
+    fun setSurroundEnabled(v: Boolean) {
+        AudioFx.setSurroundEnabled(application, v)
+        _ui.update { it.copy(surroundEnabled = v) }
+    }
+
+    fun setSurroundLevel(lv: Int) {
+        val v = lv.coerceIn(0, AudioFx.SURROUND_LABELS.lastIndex)
+        AudioFx.setSurroundLevel(application, v)
+        _ui.update { it.copy(surroundLevel = v, surroundEnabled = true) }
+    }
+
+    fun setReverbEnabled(v: Boolean) {
+        AudioFx.setReverbEnabled(application, v)
+        _ui.update { it.copy(reverbEnabled = v) }
+    }
+
+    fun setReverbPreset(p: Int) {
+        val v = p.coerceIn(0, AudioFx.REVERB_LABELS.lastIndex)
+        AudioFx.setReverbPreset(application, v)
+        _ui.update { it.copy(reverbPreset = v, reverbEnabled = true) }
     }
 
     /** 灵动岛 / 胶囊兼容开关：切换系统 MediaStyle 通知，立即生效 */
@@ -3577,8 +3643,67 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun exportJson(customOnly: Boolean = false): String {
         val o = store.toJson()
-        if (customOnly) runCatching { o.put("syncScope", "custom") }
+        if (customOnly) {
+            runCatching { o.put("syncScope", "custom") }
+        } else {
+            // 音效设置（EQ / 响度均衡 / BassBoost / 环绕 / 混响）纳入整库备份与蓝牙同步
+            runCatching {
+                o.put("fx", JSONObject().apply {
+                    put("eqEnabled", AudioEq.isEnabled(application))
+                    put("eqPreset", AudioEq.preset(application))
+                    put("eqBands", JSONArray(AudioEq.bands(application).toList()))
+                    put("loudnessEnabled", AudioLoudness.isEnabled(application))
+                    put("loudnessLevel", AudioLoudness.levelOf(application))
+                    put("bassEnabled", AudioFx.bassEnabled)
+                    put("bassLevel", AudioFx.bassLevel)
+                    put("surroundEnabled", AudioFx.surroundEnabled)
+                    put("surroundLevel", AudioFx.surroundLevel)
+                    put("reverbEnabled", AudioFx.reverbEnabled)
+                    put("reverbPreset", AudioFx.reverbPreset)
+                })
+            }
+        }
         return o.toString(1)
+    }
+
+    /** 备份/蓝牙导入时恢复音效设置（无 fx 字段的旧备份保持当前设置不变） */
+    private fun applyFxFromBackup(o: JSONObject) {
+        val fx = o.optJSONObject("fx") ?: return
+        runCatching {
+            val arr = fx.optJSONArray("eqBands")
+            if (arr != null) {
+                val list = ArrayList<Int>(arr.length())
+                for (i in 0 until arr.length()) list.add(arr.optInt(i, 0))
+                AudioEq.restore(application, fx.optBoolean("eqEnabled", false), fx.optInt("eqPreset", AudioEq.CUSTOM), list.toIntArray())
+            } else {
+                AudioEq.setEnabled(application, fx.optBoolean("eqEnabled", false))
+            }
+            AudioLoudness.restore(application, fx.optBoolean("loudnessEnabled", false), fx.optInt("loudnessLevel", 1))
+            AudioFx.restore(
+                application,
+                bassEnabled = fx.optBoolean("bassEnabled", false),
+                bassLevel = fx.optInt("bassLevel", 1),
+                surroundEnabled = fx.optBoolean("surroundEnabled", false),
+                surroundLevel = fx.optInt("surroundLevel", 0),
+                reverbEnabled = fx.optBoolean("reverbEnabled", false),
+                reverbPreset = fx.optInt("reverbPreset", 0),
+            )
+            _ui.update {
+                it.copy(
+                    eqEnabled = AudioEq.isEnabled(application),
+                    eqPreset = AudioEq.preset(application),
+                    eqBands = AudioEq.bands(application).toList(),
+                    loudnessEnabled = AudioLoudness.isEnabled(application),
+                    loudnessLevel = AudioLoudness.levelOf(application),
+                    bassEnabled = AudioFx.bassEnabled,
+                    bassLevel = AudioFx.bassLevel,
+                    surroundEnabled = AudioFx.surroundEnabled,
+                    surroundLevel = AudioFx.surroundLevel,
+                    reverbEnabled = AudioFx.reverbEnabled,
+                    reverbPreset = AudioFx.reverbPreset,
+                )
+            }
+        }
     }
 
     /** 蓝牙同步接收：payload 标记 syncScope=custom 时只合并自定义电台，否则按整库备份导入 */
@@ -3598,6 +3723,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun importJson(text: String): Boolean {
         val ok = store.importJson(text)
         if (ok) {
+            runCatching { applyFxFromBackup(JSONObject(text)) }
             refresh()
             val restored = store.playQueue.map { alias(it) ?: it }.filter { it.isNotBlank() }.distinct().take(RadioStore.MAX_PLAY_QUEUE)
             navScopeIds = restored

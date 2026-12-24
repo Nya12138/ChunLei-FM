@@ -12,8 +12,8 @@ android {
         applicationId = "com.chunlei.radio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 64
-        versionName = "1.24.3"
+        versionCode = 65
+        versionName = "1.25.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -70,4 +70,5 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:1.5.1")
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
+    testImplementation("junit:junit:4.13.2")
 }

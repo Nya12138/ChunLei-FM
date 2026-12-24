@@ -598,7 +598,7 @@ fun ExportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onTo
 fun ImportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onToast: (String) -> Unit, onPaste: () -> String?) {
     var text by remember { mutableStateOf("") }
     SheetFrame(theme, "导入备份", onDismiss) {
-        Text("粘贴之前导出的备份内容；导入会覆盖当前的收藏、隐藏、自定义电台与线路配置。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        Text("粘贴之前导出的备份内容；导入会覆盖当前的收藏、隐藏、自定义电台、线路配置与音效设置（EQ / 响度均衡 / 低音 / 环绕 / 混响）。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(8.dp))
         ThemedField(theme, text, { text = it }, Modifier.fillMaxWidth(), placeholder = "在此粘贴备份 JSON…", singleLine = false, minHeight = 140.dp)
         Spacer(Modifier.height(10.dp))
@@ -703,7 +703,7 @@ fun BluetoothSyncSheet(
         Column(Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState())) {
         Text(
             if (customOnly) "只把本机的「自定义电台」通过蓝牙合并到另一台设备（按地址去重，不改动对方的收藏 / 线路 / 设置）。两台设备需先在系统蓝牙里配对。"
-            else "把本机的电台库与设置（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路）通过蓝牙直传给另一台设备。两台设备需先在系统蓝牙里配对。",
+            else "把本机的电台库与设置（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路 / 音效）通过蓝牙直传给另一台设备。两台设备需先在系统蓝牙里配对。",
             color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp,
         )
         Spacer(Modifier.height(8.dp))

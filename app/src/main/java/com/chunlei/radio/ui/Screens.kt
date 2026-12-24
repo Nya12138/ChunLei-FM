@@ -361,6 +361,8 @@ fun HomePage(
     onMore: (Station) -> Unit,
     onEditFreq: (Station) -> Unit,
     onOpenLines: (Station) -> Unit = {},
+    onOpenEq: () -> Unit = {},
+    onOpenEpg: (Station) -> Unit = {},
     onOpenFav: () -> Unit = {},
     onOpenRecent: () -> Unit = {},
     onCustomizeChips: () -> Unit = {},
@@ -394,7 +396,7 @@ fun HomePage(
                 HomeHeader(theme, state, vm, onOpenSearch, onLocate)
                 if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
                 Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
-                HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines)
+                HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines, onOpenEq = onOpenEq, onOpenEpg = onOpenEpg)
             }
         }
         if (!theme.isInk) {
@@ -954,16 +956,20 @@ fun ManagePage(
                 ThemedButton(theme, "恢复初始电台库（清空本地改动）", Modifier.fillMaxWidth(), BtnTone.SECONDARY, icon = GlyphKind.BAN, height = 42.dp, onClick = onResetLib)
             }
         }
-        // 音效 · 均衡器（EQ）
+        // 音效 · 均衡器（EQ + 响度均衡 + 低音 / 环绕 / 混响）
         item(key = "eq") {
-            ManageCard(theme, "音效 · 均衡器（EQ）") {
+            ManageCard(theme, "音效 · EQ / 低音 / 环绕 / 混响 / 响度") {
+                val eqLine = if (state.eqEnabled) "EQ 已开启 · 预设：${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
+                else "EQ 已关闭（打开后可选预设或手动拖动 10 段增益，点滑杆/档位会自动开启，实时生效）"
+                val loudLine = if (state.loudnessEnabled) "响度均衡已开启 · ${com.chunlei.radio.player.AudioLoudness.levelLabel(state.loudnessLevel)}（自动拉平各台音量）"
+                else "响度均衡已关闭（按台自动拉平音量）"
+                val fxExtra = com.chunlei.radio.player.AudioFx.labelOfState().let { if (it.isNotBlank()) "\n$it" else "" }
                 Text(
-                    if (state.eqEnabled) "均衡器已开启 · 预设：${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
-                    else "均衡器已关闭（打开后可选预设或手动拖动 5 段增益，实时生效）",
+                    "$eqLine\n$loudLine$fxExtra",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
                 Spacer(Modifier.height(10.dp))
-                ThemedButton(theme, "打开均衡器设置", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 42.dp, onClick = onOpenEq)
+                ThemedButton(theme, "打开音效设置", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 42.dp, onClick = onOpenEq)
             }
         }
         // 自定义电台：添加入口（链接 / 选取文件 / 粘贴文本）

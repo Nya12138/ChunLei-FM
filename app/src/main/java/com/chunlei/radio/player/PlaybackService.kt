@@ -46,8 +46,6 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var themedPlayer: CarControlPlayer? = null
     private var nudgePlayer: NudgePlayer? = null
-    private var eqSessionId: Int = 0
-    private var eqRetryCount: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -78,8 +76,12 @@ class PlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
-        // 音频旁路：解码后的 PCM 用于实时频谱（只读不改声音），供 UI 波形/均衡条/电台卡片读取
-        val renderersFactory = TapRenderersFactory(this, AudioTapProcessor())
+        // 音频旁路：解码后的 PCM 用于实时频谱（只读不改声音），供 UI 波形/均衡条/电台卡片读取；
+        // 统一音效处理链（参考标准信号链顺序）：软件 10 段 EQ → BassBoost → 虚拟环绕 → 混响 → 响度均衡 AGC → tanh 软限幅（限幅始终最后），再进频谱旁路
+        AudioEq.init(this)
+        AudioLoudness.init(this)
+        AudioFx.init(this)
+        val renderersFactory = TapRenderersFactory(this, arrayOf(AudioFxProcessor(), AudioTapProcessor()))
         // 快速切源：DefaultLoadErrorHandlingPolicy(1) 把「允许失败次数」统一降到 1
         // （默认 progressive 直播流为 6 次、其它类型/HLS 为 3 次）：首次失败默认延迟 0ms 重试 1 次，
         // errorCount>1 即尽快抛给上层 → VM.tryNextCandidate 切下一候选源；默认致命分类保留
@@ -97,26 +99,8 @@ class PlaybackService : MediaSessionService() {
 
         player = p
         RadioBridge.player = p
-
-        // 均衡器：给播放器固定一个音频会话 ID，EQ 直接挂在该会话上（无音频轨道时创建也不会崩）
-        runCatching {
-            val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
-            val sid = am.generateAudioSessionId()
-            if (sid > 0) {
-                eqSessionId = sid
-                p.setAudioSessionId(sid)
-                AudioEqController.attach(this, sid)
-            }
-        }
-        // 均衡器初始化若失败（无音频轨/系统异常）：每次 READY 时重试一次，避免 UI 显示已开启但无效果
-        p.addListener(object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && eqSessionId > 0 && !AudioEqController.isAttached() && eqRetryCount < 3) {
-                    eqRetryCount++
-                    AudioEqController.attach(this@PlaybackService, eqSessionId)
-                }
-            }
-        })
+        // 均衡器（EQ）已改为软件 PCM 处理链（AudioFxProcessor 内，位于响度均衡/限幅之前），
+        // 不再挂系统 Equalizer 音效：避免「限幅之后又被系统 EQ 正增益抬高」造成削波，也摆脱机型/蓝牙系统音效差异
 
         // 方向盘 / 蓝牙按键：把 next/prev 命令接管成「切台」
         val carPlayer = CarControlPlayer(this, p)
@@ -225,7 +209,6 @@ class PlaybackService : MediaSessionService() {
     override fun onDestroy() {
         inst = null
         RadioBridge.player = null
-        runCatching { AudioEqController.release() }
         runCatching { nudgePlayer?.dispose() }
         nudgePlayer = null
         mediaSession?.let { s ->
@@ -263,9 +246,6 @@ class PlaybackService : MediaSessionService() {
         }
 
         /** 均衡器设置变化后立即应用 */
-        fun applyEq() {
-            runCatching { inst?.let { AudioEqController.apply(it) } }
-        }
 
         /** 退后台时触发原子岛：仅会话层短暂 PAUSED→PLAYING（底层音频不中断） */
         fun nudgeIsland() {

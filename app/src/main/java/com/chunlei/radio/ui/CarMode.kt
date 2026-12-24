@@ -125,6 +125,7 @@ fun CarModeRoot(
     onPickProvince: (String) -> Unit,
     onCopyQq: () -> Unit = {},
     onOpenEq: () -> Unit = {},
+    onOpenEpg: (Station) -> Unit = {},
     onPickFile: () -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf("local") }
@@ -171,6 +172,7 @@ fun CarModeRoot(
                                     when (t) {
                                         "local" -> CarHomePage(
                                             vm, state, theme, groups, recentList, favList, provNameMap,
+                                            onOpenEq = onOpenEq, onOpenEpg = onOpenEpg,
                                         )
                                         "all" -> CarChinaPage(
                                             vm, state, theme, allList, provNameMap,
@@ -321,9 +323,24 @@ private fun CarHomePage(
     recentList: List<Station>,
     favList: List<Station>,
     provNameMap: Map<String, String>,
+    onOpenEq: () -> Unit = {},
+    onOpenEpg: (Station) -> Unit = {},
 ) {
     val cur = state.current
     val playing = state.playback == Playback.PLAYING || state.playback == Playback.LOADING
+    val fxOn = state.eqEnabled || state.bassEnabled || state.surroundEnabled || state.reverbEnabled || state.loudnessEnabled
+    val fxLabel = when {
+        state.loudnessEnabled -> "音效 · ${com.chunlei.radio.player.AudioLoudness.levelLabel(state.loudnessLevel)}"
+        state.eqEnabled -> "音效 · ${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
+        state.bassEnabled -> "音效 · 低音${com.chunlei.radio.player.AudioFx.BASS_LABELS.getOrElse(state.bassLevel) { "" }}"
+        state.surroundEnabled -> "音效 · 环绕"
+        state.reverbEnabled -> "音效 · 混响"
+        else -> "音效"
+    }
+    val epgStation = cur?.takeIf {
+        !it.id.startsWith("xm-") && it.src != "ximalaya" &&
+            !it.id.startsWith("g-") && !it.custom && !it.world
+    }
     var showVol by remember { mutableStateOf(false) }
     var sleepStep by remember { mutableStateOf(0) }
     var rightTab by remember { mutableStateOf("recent") }
@@ -343,10 +360,12 @@ private fun CarHomePage(
                 Modifier.weight(0.42f).fillMaxHeight(),
                 verticalArrangement = Arrangement.Center,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(6.dp).clip(CircleShape).background(if (playing) theme.accent else theme.muted))
                     Spacer(Modifier.width(6.dp))
                     Text("正在播放", color = if (playing) theme.accent else theme.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.weight(1f))
+                    ThemedChip(theme, fxLabel, fxOn, onClick = onOpenEq)
                 }
                 Spacer(Modifier.height(8.dp))
                 Text(
@@ -369,31 +388,41 @@ private fun CarHomePage(
                 )
                 if (state.nowProgram.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("当前节目", color = theme.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            state.nowProgram, color = theme.ink, fontSize = 17.sp, fontWeight = FontWeight.Black,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    Column(
+                        Modifier.fillMaxWidth().then(
+                            if (epgStation != null) Modifier.clickable { onOpenEpg(epgStation) } else Modifier
                         )
-                        if (state.nowProgramTime.isNotBlank()) {
-                            Spacer(Modifier.width(8.dp))
-                            Text(state.nowProgramTime, color = theme.accent2, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1)
-                        }
-                    }
-                    Spacer(Modifier.height(5.dp))
-                    val total = (state.nowProgEnd - state.nowProgStart).coerceAtLeast(1)
-                    val frac = if (state.nowProgStart >= 0 && state.nowProgEnd > state.nowProgStart) {
-                        ((carNowMin - state.nowProgStart).toFloat() / total).coerceIn(0f, 1f)
-                    } else 0f
-                    Box(
-                        Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
-                            .background(theme.muted.copy(alpha = 0.25f)),
                     ) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("当前节目", color = theme.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                state.nowProgram, color = theme.ink, fontSize = 17.sp, fontWeight = FontWeight.Black,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                            )
+                            if (state.nowProgramTime.isNotBlank()) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(state.nowProgramTime, color = theme.accent2, fontSize = 14.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            }
+                            if (epgStation != null) {
+                                Spacer(Modifier.width(3.dp))
+                                Text("›", color = theme.accent, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        val total = (state.nowProgEnd - state.nowProgStart).coerceAtLeast(1)
+                        val frac = if (state.nowProgStart >= 0 && state.nowProgEnd > state.nowProgStart) {
+                            ((carNowMin - state.nowProgStart).toFloat() / total).coerceIn(0f, 1f)
+                        } else 0f
                         Box(
-                            Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp))
-                                .background(Brush.horizontalGradient(listOf(theme.accent, theme.accent2))),
-                        )
+                            Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                                .background(theme.muted.copy(alpha = 0.25f)),
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(frac).height(4.dp).clip(RoundedCornerShape(2.dp))
+                                    .background(Brush.horizontalGradient(listOf(theme.accent, theme.accent2))),
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(16.dp))

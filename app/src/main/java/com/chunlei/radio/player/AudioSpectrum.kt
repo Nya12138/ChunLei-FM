@@ -272,9 +272,9 @@ class AudioTapProcessor : BaseAudioProcessor() {
     }
 }
 
-/** 在默认 RenderersFactory 基础上把采样处理器插进音频链 */
+/** 在默认 RenderersFactory 基础上把 PCM 处理器按顺序插进音频链（完整音效链 AudioFxProcessor 在前，频谱旁路在后） */
 @OptIn(UnstableApi::class)
-class TapRenderersFactory(context: Context, private val tap: AudioProcessor) : DefaultRenderersFactory(context) {
+class TapRenderersFactory(context: Context, private val processors: Array<AudioProcessor>) : DefaultRenderersFactory(context) {
     override fun buildAudioSink(
         context: Context,
         enableFloatOutput: Boolean,
@@ -284,7 +284,7 @@ class TapRenderersFactory(context: Context, private val tap: AudioProcessor) : D
             .setAudioCapabilities(AudioCapabilities.getCapabilities(context))
             .setEnableFloatOutput(enableFloatOutput)
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-            .setAudioProcessors(arrayOf(tap))
+            .setAudioProcessors(processors)
             .build()
     }
 }

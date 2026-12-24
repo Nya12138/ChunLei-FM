@@ -1,12 +1,12 @@
 package com.chunlei.radio.player
 
 import android.content.Context
-import android.media.audiofx.Equalizer
-import kotlin.math.ln
 
 /**
- * 均衡器配置：5 段参考频点（62 / 230 / 910 / 3600 / 14000 Hz，±12dB），存在独立 SharedPreferences。
- * 播放服务按设备实际频段做对数插值映射后写入系统 Equalizer。
+ * 均衡器配置：10 段参考频点（31 / 62 / 125 / 250 / 500 / 1k / 2k / 4k / 8k / 16k Hz，±12dB），存在独立 SharedPreferences。
+ * 现由软件 PCM 处理链（[AudioFxProcessor] 的 10 段 RBJ peaking biquad）实时读取 volatile 快照生效，
+ * 位于低音增强 / 环绕 / 混响 / 响度均衡 AGC 与限幅器之前（限幅器最后，避免「EQ 限幅后再被抬高」削波），不再依赖系统 Equalizer。
+ * 旧版 5 段配置（chunlei_eq 里的 5 个整数）会在初始化时按对数频率插值迁移到 10 段。
  */
 object AudioEq {
     private const val FILE = "chunlei_eq"
@@ -14,118 +14,111 @@ object AudioEq {
     private const val K_PRESET = "preset"
     private const val K_BANDS = "bands"
 
-    val REF_FREQS = intArrayOf(62, 230, 910, 3600, 14000)
-    val REF_LABELS = listOf("62Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+    val REF_FREQS = intArrayOf(31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000)
+    val REF_LABELS = listOf("31Hz", "62Hz", "125Hz", "250Hz", "500Hz", "1kHz", "2kHz", "4kHz", "8kHz", "16kHz")
+    private val LEGACY_5_FREQS = intArrayOf(62, 230, 910, 3600, 14000)
 
     val PRESET_NAMES = listOf("默认", "流行", "摇滚", "爵士", "古典", "人声", "低音增强")
     val PRESETS: List<IntArray> = listOf(
-        intArrayOf(0, 0, 0, 0, 0),
-        intArrayOf(-1, 2, 4, 3, 1),
-        intArrayOf(5, 3, -1, 2, 4),
-        intArrayOf(3, 1, 0, 2, 3),
-        intArrayOf(4, 2, 0, 2, 4),
-        intArrayOf(-2, 0, 3, 4, 1),
-        intArrayOf(6, 4, 1, 0, 0),
+        intArrayOf(0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        intArrayOf(-1, 1, 2, 3, 3, 1, 0, 1, 2, 2),
+        intArrayOf(4, 3, 2, 0, -1, 0, 2, 3, 4, 4),
+        intArrayOf(3, 2, 1, 1, 1, 0, 1, 2, 3, 3),
+        intArrayOf(4, 3, 2, 1, 0, 1, 2, 3, 4, 4),
+        intArrayOf(-2, -1, 0, 1, 3, 4, 3, 2, 1, 0),
+        intArrayOf(6, 5, 4, 3, 1, 0, 0, 0, 0, 0),
     )
     const val CUSTOM = -1
+    private const val N = 10
+
+    @Volatile
+    private var inited = false
+
+    /** 处理器线程读取的运行时快照（volatile，改设置即生效） */
+    @Volatile
+    private var rtEnabled: Boolean = false
+    @Volatile
+    private var rtBands: IntArray = IntArray(N)
+
+    fun init(ctx: Context) {
+        if (inited) return
+        synchronized(this) {
+            if (inited) return
+            val sp = p(ctx)
+            rtEnabled = sp.getBoolean(K_ENABLED, false)
+            val raw = sp.getString(K_BANDS, null)
+            val parsed = raw?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
+            rtBands = when {
+                parsed != null && parsed.size == N -> IntArray(N) { parsed[it].coerceIn(-12, 12) }
+                parsed != null && parsed.size == 5 -> migrate5To10(IntArray(5) { parsed[it].coerceIn(-12, 12) })
+                else -> {
+                    val pr = sp.getInt(K_PRESET, 0).coerceIn(0, PRESETS.lastIndex)
+                    PRESETS[pr].copyOf()
+                }
+            }
+            if (parsed != null && parsed.size == 5) {
+                // 迁移结果写回 10 段，并标记自定义（迁移曲线与旧预设不完全一致，避免界面高亮旧预设却声音不同）
+                sp.edit().putInt(K_PRESET, CUSTOM).putString(K_BANDS, rtBands.joinToString(",")).apply()
+            }
+            inited = true
+        }
+    }
+
+    /** 旧 5 段（62/230/910/3600/14000Hz）按对数频率线性插值迁移到新 10 段（纯函数在 AudioFxMath，可单测） */
+    private fun migrate5To10(old: IntArray): IntArray =
+        AudioFxMath.migrate5To10(old, LEGACY_5_FREQS, REF_FREQS)
+
+    fun runtimeEnabled(): Boolean = rtEnabled
+    /** 音频线程内部读取用（避免每缓冲拷贝）；外部如需快照请自行 copyOf */
+    fun runtimeBandsRef(): IntArray = rtBands
 
     fun presetLabel(preset: Int): String =
         if (preset in PRESET_NAMES.indices) PRESET_NAMES[preset] else "自定义"
 
     private fun p(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    fun isEnabled(ctx: Context): Boolean = p(ctx).getBoolean(K_ENABLED, false)
+    fun isEnabled(ctx: Context): Boolean {
+        init(ctx)
+        return rtEnabled
+    }
+
     fun preset(ctx: Context): Int = p(ctx).getInt(K_PRESET, 0).coerceIn(CUSTOM, PRESETS.lastIndex)
 
     fun bands(ctx: Context): IntArray {
-        val raw = p(ctx).getString(K_BANDS, null)
-        if (raw != null) {
-            val arr = raw.split(',').mapNotNull { it.trim().toIntOrNull() }
-            if (arr.size == 5) return IntArray(5) { arr[it].coerceIn(-12, 12) }
-        }
-        val pr = preset(ctx)
-        return if (pr in PRESETS.indices) PRESETS[pr].copyOf() else IntArray(5)
+        init(ctx)
+        return rtBands.copyOf()
     }
 
-    fun setEnabled(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean(K_ENABLED, v).apply() }
+    fun setEnabled(ctx: Context, v: Boolean) {
+        init(ctx)
+        p(ctx).edit().putBoolean(K_ENABLED, v).apply()
+        rtEnabled = v
+    }
 
     fun setPreset(ctx: Context, idx: Int) {
+        init(ctx)
         val i = idx.coerceIn(0, PRESETS.lastIndex)
-        p(ctx).edit().putInt(K_PRESET, i).putString(K_BANDS, PRESETS[i].joinToString(",")).apply()
+        p(ctx).edit().putInt(K_PRESET, i).putString(K_BANDS, PRESETS[i].joinToString(",")).putBoolean(K_ENABLED, true).apply()
+        rtBands = PRESETS[i].copyOf()
+        rtEnabled = true
     }
 
     fun setBands(ctx: Context, bands: IntArray) {
+        init(ctx)
+        val arr = IntArray(N) { bands.getOrElse(it) { 0 }.coerceIn(-12, 12) }
         p(ctx).edit().putInt(K_PRESET, CUSTOM)
-            .putString(K_BANDS, bands.joinToString(",") { it.coerceIn(-12, 12).toString() }).apply()
+            .putString(K_BANDS, arr.joinToString(",")).apply()
+        rtBands = arr
     }
 
-    /** 5 段参考增益 → 设备实际频段（按对数频率线性插值） */
-    fun mapToFreqs(ref: IntArray, deviceFreqsHz: IntArray): IntArray {
-        val n = deviceFreqsHz.size
-        if (n == 0) return IntArray(0)
-        val refLog = DoubleArray(ref.size) { ln(REF_FREQS[it.coerceAtMost(REF_FREQS.lastIndex)].toDouble()) }
-        return IntArray(n) { i ->
-            val f = ln(deviceFreqsHz[i].coerceAtLeast(20).toDouble())
-            when {
-                f <= refLog[0] -> ref[0]
-                f >= refLog[refLog.lastIndex] -> ref[ref.lastIndex]
-                else -> {
-                    var k = 0
-                    while (k < refLog.size - 2 && f > refLog[k + 1]) k++
-                    val t = ((f - refLog[k]) / (refLog[k + 1] - refLog[k])).toFloat().coerceIn(0f, 1f)
-                    Math.round(ref[k] + (ref[k + 1] - ref[k]) * t)
-                }
-            }
-        }
-    }
-}
-
-/** 正在运行的均衡器（跟随 ExoPlayer 音频会话；与 ViewModel 同进程，可随时热更新） */
-object AudioEqController {
-    private var eq: Equalizer? = null
-
-    @Synchronized
-    fun attach(ctx: Context, audioSessionId: Int) {
-        runCatching {
-            releaseLocked()
-            if (audioSessionId <= 0) return
-            val e = Equalizer(0, audioSessionId)
-            eq = e
-            applyTo(ctx, e)
-        }
-    }
-
-    @Synchronized
-    fun apply(ctx: Context) {
-        runCatching { eq?.let { applyTo(ctx, it) } }
-    }
-
-    @Synchronized
-    fun isAttached(): Boolean = eq != null
-
-    @Synchronized
-    fun release() { releaseLocked() }
-
-    private fun releaseLocked() {
-        runCatching { eq?.release() }
-        eq = null
-    }
-
-    private fun applyTo(ctx: Context, e: Equalizer) {
-        val enabled = AudioEq.isEnabled(ctx)
-        runCatching { e.enabled = enabled }
-        if (!enabled) return
-        val ref = AudioEq.bands(ctx)
-        val nb = runCatching { e.numberOfBands.toInt() }.getOrDefault(0)
-        if (nb <= 0) return
-        val freqs = IntArray(nb) { b -> runCatching { e.getCenterFreq(b.toShort()) / 1000 }.getOrDefault(0) }
-        val mapped = AudioEq.mapToFreqs(ref, freqs)
-        val range = runCatching { e.bandLevelRange }.getOrNull()
-        val lo = range?.getOrNull(0)?.toInt() ?: -1500
-        val hi = range?.getOrNull(1)?.toInt() ?: 1500
-        for (b in 0 until nb) {
-            val mb = (mapped.getOrElse(b) { 0 } * 100).coerceIn(lo, hi)
-            runCatching { e.setBandLevel(b.toShort(), mb.toShort()) }
-        }
+    /** 备份恢复：一次写回开关/预设/频段（保持预设标签与频段一致） */
+    fun restore(ctx: Context, enabled: Boolean, preset: Int, bands: IntArray) {
+        init(ctx)
+        val arr = IntArray(N) { bands.getOrElse(it) { 0 }.coerceIn(-12, 12) }
+        val pv = if (preset in PRESET_NAMES.indices) preset else CUSTOM
+        p(ctx).edit().putBoolean(K_ENABLED, enabled).putInt(K_PRESET, pv)
+            .putString(K_BANDS, arr.joinToString(",")).apply()
+        rtBands = arr
+        rtEnabled = enabled
     }
 }

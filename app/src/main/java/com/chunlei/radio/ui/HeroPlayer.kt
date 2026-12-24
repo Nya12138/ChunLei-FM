@@ -48,6 +48,8 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.window.Popup
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.StreamSync
+import com.chunlei.radio.player.AudioLoudness
+import com.chunlei.radio.player.AudioFx
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.theme.ThemeId
 import com.chunlei.radio.vm.Playback
@@ -67,6 +69,8 @@ fun HeroPlayer(
     onMore: (com.chunlei.radio.data.Station) -> Unit,
     onEditFreq: (com.chunlei.radio.data.Station) -> Unit,
     onOpenLines: (com.chunlei.radio.data.Station) -> Unit = {},
+    onOpenEq: () -> Unit = {},
+    onOpenEpg: (com.chunlei.radio.data.Station) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val st = state.current
@@ -96,10 +100,10 @@ fun HeroPlayer(
 
     Column(modifier.fillMaxWidth()) {
         when (theme.id) {
-            ThemeId.INK -> InkHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
-            ThemeId.GLASS -> GlassHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
-            ThemeId.SIGNAL -> SignalHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
-            ThemeId.HALO -> HaloHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth())
+            ThemeId.INK -> InkHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth(), onOpenEq = onOpenEq, onOpenEpg = onOpenEpg)
+            ThemeId.GLASS -> GlassHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth(), onOpenEq = onOpenEq, onOpenEpg = onOpenEpg)
+            ThemeId.SIGNAL -> SignalHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth(), onOpenEq = onOpenEq, onOpenEpg = onOpenEpg)
+            ThemeId.HALO -> HaloHero(theme, state, playing, loading, status, band, freq, hasFreq, name, sub, fav, onToggle, onPrev, onNext, onHeart, onVolume, { st?.let(onMore) }, { st?.let(onEditFreq) }, Modifier.fillMaxWidth(), onOpenEq = onOpenEq, onOpenEpg = onOpenEpg)
         }
         // 频繁缓冲提示：引导用户更换主源
         if (st != null && st.id in state.bufferWarn) {
@@ -128,6 +132,7 @@ private fun InkHero(
     band: String, freq: String, hasFreq: Boolean, name: String, sub: String, fav: Boolean,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onHeart: () -> Unit,
     onVolume: (Float) -> Unit, onMore: () -> Unit, onFreq: () -> Unit, modifier: Modifier = Modifier,
+    onOpenEq: () -> Unit = {}, onOpenEpg: (com.chunlei.radio.data.Station) -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth().padding(top = 2.dp)) {
         if (hasFreq) {
@@ -170,7 +175,7 @@ private fun InkHero(
             IconBtn(GlyphKind.HEART, if (fav) theme.accent else theme.inkSoft, size = 38.dp, iconSize = 19.dp, filled = fav, onClick = onHeart)
             IconBtn(GlyphKind.MORE, theme.muted, size = 36.dp, iconSize = 18.dp, onClick = onMore)
         }
-        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -182,6 +187,7 @@ private fun GlassHero(
     band: String, freq: String, hasFreq: Boolean, name: String, sub: String, fav: Boolean,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onHeart: () -> Unit,
     onVolume: (Float) -> Unit, onMore: () -> Unit, onFreq: () -> Unit, modifier: Modifier = Modifier,
+    onOpenEq: () -> Unit = {}, onOpenEpg: (com.chunlei.radio.data.Station) -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth().cardSurface(theme, shape = RoundedCornerShape(30.dp), corner = 30.dp).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -213,7 +219,7 @@ private fun GlassHero(
             Spacer(Modifier.width(8.dp))
             CircleBtn(theme, GlyphKind.MORE, theme.inkSoft, 42.dp, bg = Color(0xB3FFFFFF), border = Color.White, onClick = onMore)
         }
-        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -225,6 +231,7 @@ private fun SignalHero(
     band: String, freq: String, hasFreq: Boolean, name: String, sub: String, fav: Boolean,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onHeart: () -> Unit,
     onVolume: (Float) -> Unit, onMore: () -> Unit, onFreq: () -> Unit, modifier: Modifier = Modifier,
+    onOpenEq: () -> Unit = {}, onOpenEpg: (com.chunlei.radio.data.Station) -> Unit = {},
 ) {
     Column(
         modifier.fillMaxWidth().cardSurface(theme, shape = RoundedCornerShape(16.dp), corner = 16.dp).padding(14.dp)
@@ -265,7 +272,7 @@ private fun SignalHero(
                 if (fav) BtnTone.PRIMARY else BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp, onClick = onHeart,
             )
         }
-        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 8.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 8.dp))
     }
 }
 
@@ -277,6 +284,7 @@ private fun HaloHero(
     band: String, freq: String, hasFreq: Boolean, name: String, sub: String, fav: Boolean,
     onToggle: () -> Unit, onPrev: () -> Unit, onNext: () -> Unit, onHeart: () -> Unit,
     onVolume: (Float) -> Unit, onMore: () -> Unit, onFreq: () -> Unit, modifier: Modifier = Modifier,
+    onOpenEq: () -> Unit = {}, onOpenEpg: (com.chunlei.radio.data.Station) -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(240.dp), contentAlignment = Alignment.Center) {
@@ -334,7 +342,7 @@ private fun HaloHero(
             CircleBtn(theme, GlyphKind.NEXT, theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, onClick = onNext)
             CircleBtn(theme, GlyphKind.HEART, if (fav) theme.accent2 else theme.inkSoft, 44.dp, bg = Color(0x08FFFFFF), border = theme.chipBorder, filled = fav, onClick = onHeart)
         }
-        HeroVolumeAndProgram(theme, state, onVolume, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
+        HeroVolumeAndProgram(theme, state, onVolume, onOpenEq, onOpenEpg, Modifier.padding(top = 12.dp, start = 22.dp, end = 22.dp))
     }
 }
 
@@ -354,6 +362,8 @@ private fun HeroVolumeAndProgram(
     theme: AppTheme,
     state: UiState,
     onVolume: (Float) -> Unit,
+    onOpenEq: () -> Unit,
+    onOpenEpg: (com.chunlei.radio.data.Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var volOpen by remember { mutableStateOf(false) }
@@ -366,10 +376,19 @@ private fun HeroVolumeAndProgram(
             nowMin = heroNowMinute()
         }
     }
+    // 节目条点击打开节目目录（仅云听有节目表的电台；喜马拉雅/全球/自定义台不参与）
+    val epgStation = state.current?.takeIf {
+        !it.id.startsWith("xm-") && it.src != "ximalaya" &&
+            !it.id.startsWith("g-") && !it.custom && !it.world
+    }
     Column(modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             if (state.nowProgram.isNotBlank()) {
-                Column(Modifier.weight(1f)) {
+                Column(
+                    Modifier.weight(1f).then(
+                        if (epgStation != null) Modifier.clickable { onOpenEpg(epgStation) } else Modifier
+                    )
+                ) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "节目", color = theme.accent, fontSize = 10.5.sp,
@@ -386,6 +405,10 @@ private fun HeroVolumeAndProgram(
                                 state.nowProgramTime, color = theme.accent2,
                                 fontSize = 13.sp, fontWeight = FontWeight.Black, maxLines = 1,
                             )
+                        }
+                        if (epgStation != null) {
+                            Spacer(Modifier.width(3.dp))
+                            Text("›", color = theme.accent, fontSize = 16.sp, fontWeight = FontWeight.Black, maxLines = 1)
                         }
                     }
                     Spacer(Modifier.height(5.dp))
@@ -407,6 +430,18 @@ private fun HeroVolumeAndProgram(
             } else {
                 Spacer(Modifier.weight(1f))
             }
+            // 音乐 App 风格「音效」入口（单入口：EQ / 低音 / 环绕 / 混响 / 响度均衡都在弹层内；开启时显示当前状态）
+            val fxActive = state.eqEnabled || state.loudnessEnabled || state.bassEnabled || state.surroundEnabled || state.reverbEnabled
+            val fxLabel = when {
+                state.loudnessEnabled -> "音效 · ${AudioLoudness.levelLabel(state.loudnessLevel)}"
+                state.eqEnabled -> "音效 · ${com.chunlei.radio.player.AudioEq.presetLabel(state.eqPreset)}"
+                state.bassEnabled -> "音效 · 低音${AudioFx.BASS_LABELS.getOrElse(state.bassLevel) { "" }}"
+                state.surroundEnabled -> "音效 · 环绕"
+                state.reverbEnabled -> "音效 · 混响"
+                else -> "音效"
+            }
+            ThemedChip(theme, fxLabel, fxActive, onClick = onOpenEq)
+            Spacer(Modifier.width(8.dp))
             // 音量按钮（参考音乐 App：圆形图标按钮，点击弹出悬浮音量窗）
             Box {
                 Box(
