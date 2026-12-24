@@ -1,5 +1,7 @@
 package com.chunlei.radio.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
@@ -46,6 +48,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chunlei.radio.player.AudioEq
@@ -67,6 +70,10 @@ import kotlin.math.roundToInt
 fun EqSheet(theme: AppTheme, state: UiState, vm: RadioViewModel, onDismiss: () -> Unit) {
     var tab by remember { mutableIntStateOf(0) }
     val tabs = listOf("均衡", "低音", "环绕", "混响", "响度", "调谐")
+    // 文件选择器放在弹层顶层（不随 tab 切换/条件组合销毁重建，避免系统选择结果丢失）
+    val customSoundPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) vm.setCustomTuneSound(uri)
+    }
     val anyOn = anyFxEnabled(state)
     val summary = buildList {
         if (state.eqEnabled) add("EQ ${AudioEq.presetLabel(state.eqPreset)}")
@@ -154,7 +161,7 @@ fun EqSheet(theme: AppTheme, state: UiState, vm: RadioViewModel, onDismiss: () -
                 2 -> SurroundPanel(theme, state, vm)
                 3 -> ReverbPanel(theme, state, vm)
                 4 -> LoudnessPanel(theme, state, vm)
-                else -> TunePanel(theme, state, vm)
+                else -> TunePanel(theme, state, vm) { customSoundPicker.launch(arrayOf("audio/*")) }
             }
             Spacer(Modifier.height(12.dp))
             Text(
@@ -281,10 +288,10 @@ private fun LoudnessPanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
 }
 
 @Composable
-private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
+private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel, onPickCustomSound: () -> Unit) {
     FxCard(theme) {
         FxHeader(
-            theme, "切台调谐声", "切台/缓冲留白时用收音机调频沙沙声衔接（台1→沙沙→台2 交叉淡化）",
+            theme, "切台调谐声", "切台/缓冲留白时用过渡声衔接（默认收音机调频沙沙，可换自定义音频）",
             if (state.tuneNoiseEnabled) "已开启" else null,
             state.tuneNoiseEnabled,
             { vm.setTuneNoiseEnabled(!state.tuneNoiseEnabled) },
@@ -292,7 +299,7 @@ private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                "沙沙声大小",
+                "过渡声大小",
                 color = theme.sheetMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.width(64.dp),
             )
@@ -301,6 +308,7 @@ private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
                 onChange = { vm.setTuneNoiseVolume(it) },
                 theme = theme,
                 modifier = Modifier.weight(1f),
+                midTick = state.tuneCustomSoundName.isBlank(), // 自定义过渡声按原音量 0–100%，不显示 50% 基准线
             )
             Spacer(Modifier.width(8.dp))
             Text(
@@ -310,8 +318,47 @@ private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel) {
                 modifier = Modifier.width(40.dp), textAlign = TextAlign.End,
             )
         }
+        if (state.tuneCustomSoundName.isBlank()) {
+            Spacer(Modifier.height(6.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "沙沙起伏感",
+                    color = theme.sheetMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(64.dp),
+                )
+                FxPercentSlider(
+                    value = state.tuneNoiseFlutter,
+                    onChange = { vm.setTuneNoiseFlutter(it) },
+                    theme = theme,
+                    modifier = Modifier.weight(1f),
+                    midTick = false,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "${(state.tuneNoiseFlutter * 100f).roundToInt()}%",
+                    color = theme.sheetInk, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.width(40.dp), textAlign = TextAlign.End,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("过渡声音", color = theme.sheetMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (state.tuneCustomSoundName.isBlank()) "默认沙沙声" else "自定义：${state.tuneCustomSoundName}",
+                    color = theme.sheetInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            if (state.tuneCustomSoundName.isNotBlank()) {
+                FxChip(theme, "恢复默认", false) { vm.clearCustomTuneSound() }
+                Spacer(Modifier.width(6.dp))
+            }
+            FxChip(theme, if (state.tuneCustomSoundName.isBlank()) "更换声音" else "更换", false, onClick = onPickCustomSound)
+        }
         Spacer(Modifier.height(8.dp))
-        FxNote(theme, "开启：点击台2 立即开始「台1 淡出 + 沙沙淡入」交叉过渡（取流/缓冲期间保持沙沙），台2 出声瞬间「沙沙淡出 + 台2 淡入」。关闭：回到「台1 淡出 → 安静等待 → 台2 淡入」。沙沙大小可调（默认 35%），再乘应用音量，暂停/停止不播放；调谐为独立过渡开关，不计入顶部当前音效汇总与「全部关闭」。")
+        FxNote(theme, "开启：点击台2 立即开始「台1 淡出 + 过渡声淡入」交叉过渡（取流/缓冲期间保持过渡声），台2 出声瞬间「过渡声淡出 + 台2 淡入」。关闭：回到「台1 淡出 → 安静等待 → 台2 淡入」。默认沙沙大小 50% 为正常基准（受应用总音量与系统媒体音量控制）、起伏感 0–100%（0=平稳）仅作用于默认沙沙；可「更换声音」用本机音频替换中间过渡声（仅本机有效、不随备份/蓝牙同步；自定义时大小按文件原音量 0–100%）。暂停/停止不播放；调谐为独立过渡开关，不计入顶部当前音效汇总与「全部关闭」。")
     }
 }
 
@@ -521,6 +568,7 @@ private fun FxPercentSlider(
     onChange: (Float) -> Unit,
     theme: AppTheme,
     modifier: Modifier = Modifier,
+    midTick: Boolean = true,
 ) {
     var widthPx by remember { mutableIntStateOf(1) }
     val density = LocalDensity.current
@@ -566,6 +614,15 @@ private fun FxPercentSlider(
                 topLeft = Offset(thumbR, cy - trackH / 2f),
                 size = Size(x - thumbR, trackH),
                 cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
+            )
+        }
+        // 50% 基准刻度线（仅大小滑杆显示；起伏感滑杆不需要基准）
+        if (midTick) {
+            drawRoundRect(
+                color = theme.sheetMuted.copy(alpha = 0.55f),
+                topLeft = Offset(w / 2f - 0.5.dp.toPx(), cy - 5.dp.toPx()),
+                size = Size(1.dp.toPx(), 10.dp.toPx()),
+                cornerRadius = CornerRadius(0.5.dp.toPx(), 0.5.dp.toPx()),
             )
         }
         drawCircle(color = Color.White, radius = thumbR, center = Offset(x, cy))

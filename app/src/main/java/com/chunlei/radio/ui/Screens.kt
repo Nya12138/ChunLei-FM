@@ -963,7 +963,10 @@ fun ManagePage(
                 else "EQ 已关闭（打开后可选预设或手动拖动 10 段增益，点滑杆/档位会自动开启，实时生效）"
                 val loudLine = if (state.loudnessEnabled) "响度均衡已开启 · ${com.chunlei.radio.player.AudioLoudness.levelLabel(state.loudnessLevel)}（自动拉平各台音量）"
                 else "响度均衡已关闭（按台自动拉平音量）"
-                val tuneLine = if (state.tuneNoiseEnabled) "切台调谐声已开启（切台/缓冲留白用调频沙沙声衔接）" else "切台调谐声已关闭"
+                val tuneLine = if (state.tuneNoiseEnabled) {
+                    if (state.tuneCustomSoundName.isBlank()) "切台调谐声已开启（默认调频沙沙声衔接）"
+                    else "切台调谐声已开启（自定义过渡声：${state.tuneCustomSoundName}）"
+                } else "切台调谐声已关闭"
                 val fxExtra = com.chunlei.radio.player.AudioFx.labelOfState().let { if (it.isNotBlank()) "\n$it" else "" }
                 Text(
                     "$eqLine\n$loudLine\n$tuneLine$fxExtra",

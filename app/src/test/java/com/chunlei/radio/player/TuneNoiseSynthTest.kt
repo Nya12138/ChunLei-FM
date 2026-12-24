@@ -64,6 +64,23 @@ class TuneNoiseSynthTest {
     }
 
     @Test
+    fun calibrationMapsHalfPercentToOldFifteenPercent() {
+        // 新标定：50% = 原 15%（用户认可的正常沙沙音量），100% = 原 30%
+        assertEquals(0.15f, TuneNoiseSynth.calibratedLevel(0.50f), 1e-6f)
+        assertEquals(0.30f, TuneNoiseSynth.calibratedLevel(1.00f), 1e-6f)
+        assertEquals(0f, TuneNoiseSynth.calibratedLevel(0f), 0f)
+        assertEquals(0.30f, TuneNoiseSynth.calibratedLevel(1.50f), 0f) // clamp
+        assertEquals(0f, TuneNoiseSynth.calibratedLevel(-0.3f), 0f)
+        assertEquals(0.50f, AudioFx.TUNE_NOISE_VOLUME_DEFAULT, 0f)
+        // 起伏感：0=平稳，100%=深度 0.45（约 0.1~1.0 起伏）；默认滑块 50% → 深度 0.225（约 0.55~1.0）
+        assertEquals(0.225f, TuneNoiseSynth.calibratedFlutter(0.50f), 1e-6f)
+        assertEquals(0.45f, TuneNoiseSynth.calibratedFlutter(1f), 1e-6f)
+        assertEquals(0f, TuneNoiseSynth.calibratedFlutter(0f), 0f)
+        assertEquals(0.45f, TuneNoiseSynth.calibratedFlutter(2f), 0f)
+        assertEquals(0.50f, AudioFx.TUNE_NOISE_FLUTTER_DEFAULT, 0f)
+    }
+
+    @Test
     fun fadeInStartsAtZeroAndRisesLinearly() {
         val synth = TuneNoiseSynth(7)
         val half = 1024

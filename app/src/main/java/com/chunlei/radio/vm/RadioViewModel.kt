@@ -57,6 +57,7 @@ import com.chunlei.radio.player.PlaybackService
 import com.chunlei.radio.player.AudioEq
 import com.chunlei.radio.player.AudioFx
 import com.chunlei.radio.player.AudioFxMath
+import com.chunlei.radio.player.TuneCustomSound
 import com.chunlei.radio.player.TuneNoise
 import com.chunlei.radio.player.AudioLoudness
 import com.chunlei.radio.player.RadioBridge
@@ -100,6 +101,8 @@ private const val SAFE_LINK_RATIO = 1.5f
 /** 换台淡出：12 步 × 10ms ≈ 120ms（新流淡入由 AudioFxProcessor 约 200ms 完成） */
 private const val SWITCH_FADE_OUT_STEPS = 12
 private const val SWITCH_FADE_OUT_STEP_MS = 10L
+/** 自定义过渡声音文件大小上限（32MB；复制时边读边限） */
+private const val MAX_CUSTOM_SOUND_BYTES = 32L * 1024 * 1024
 
 /** 探测不到源码率时的中性估计（典型电台码率；音质排序与余量计算共用同一估值，口径保持一致） */
 private const val UNKNOWN_BITRATE_KBPS = 128
@@ -186,8 +189,12 @@ data class UiState(
     val reverbPreset: Int = 0,
     /** 切台/缓冲留白时播放收音机调频沙沙声（跨台过渡，默认开启） */
     val tuneNoiseEnabled: Boolean = true,
-    /** 沙沙声大小（0..1，用户可调，默认 0.35） */
-    val tuneNoiseVolume: Float = 0.35f,
+    /** 沙沙声大小（0..1，用户可调；50% = 基准正常音量，默认 0.50） */
+    val tuneNoiseVolume: Float = 0.50f,
+    /** 沙沙起伏感（0..1，默认 0.50 → 深度 0.225；仅默认合成沙沙声） */
+    val tuneNoiseFlutter: Float = 0.50f,
+    /** 自定义过渡声音显示名（空 = 使用默认沙沙声；本机文件，不随备份/蓝牙同步） */
+    val tuneCustomSoundName: String = "",
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -223,6 +230,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var switchTargetLoaded = false
     /** 点击切台时的旧台淡出斜坡（controller.volume → 0） */
     private var volumeRampJob: Job? = null
+    /** 自定义过渡声音复制任务（重复选择时取消上一次，单飞） */
+    private var customSoundJob: Job? = null
     private var cands: List<String> = emptyList()
     private var candIdx = 0
     private var pendingStation: Station? = null
@@ -681,12 +690,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     reverbPreset = AudioFx.reverbPreset,
                     tuneNoiseEnabled = AudioFx.tuneNoiseEnabled,
                     tuneNoiseVolume = AudioFx.tuneNoiseVolume,
+                    tuneNoiseFlutter = AudioFx.tuneNoiseFlutter,
+                    tuneCustomSoundName = if (AudioFx.customTuneSoundFile(application) != null) AudioFx.tuneCustomSoundName else "",
                 )
             }
         }
-        // 切台/缓冲留白的调频沙沙声：播放状态、开关、音量/沙沙声大小变化时重新判定启停
+        // 切台/缓冲留白的调频沙沙声：播放状态、开关、音量/沙沙大小/起伏感变化时重新判定启停
         viewModelScope.launch {
-            _ui.map { Triple(it.playback, it.tuneNoiseEnabled, Pair(it.volume, it.tuneNoiseVolume)) }
+            _ui.map { Triple(it.playback, it.tuneNoiseEnabled, Triple(it.volume, it.tuneNoiseVolume, it.tuneNoiseFlutter)) }
                 .distinctUntilChanged()
                 .collect { syncTuneNoise() }
         }
@@ -2311,16 +2322,141 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(tuneNoiseEnabled = v) }
         if (!v) {
             if (tuneNoiseHold) clearSwitchNoiseHold()
-            TuneNoise.stop()
+            stopTransitionSound()
         }
     }
 
-    /** 沙沙声大小（0..1，拖动滑块即时生效；0=静音） */
+    /** 沙沙/过渡声大小（0..1，拖动滑块即时生效；0=静音） */
     fun setTuneNoiseVolume(v: Float) {
         val nv = v.coerceIn(0f, 1f)
         AudioFx.setTuneNoiseVolume(application, nv)
         TuneNoise.setLevel(nv)
+        TuneCustomSound.setLevel(nv)
         _ui.update { it.copy(tuneNoiseVolume = nv) }
+    }
+
+    /** 沙沙起伏感（0..1，仅默认合成沙沙声；0=平稳） */
+    fun setTuneNoiseFlutter(v: Float) {
+        val nv = v.coerceIn(0f, 1f)
+        AudioFx.setTuneNoiseFlutter(application, nv)
+        TuneNoise.setFlutter(nv)
+        _ui.update { it.copy(tuneNoiseFlutter = nv) }
+    }
+
+    /** 选择自定义过渡声音文件（复制到应用内部存储，替换默认沙沙声；仅本机有效，不随备份/蓝牙同步） */
+    fun setCustomTuneSound(uri: android.net.Uri) {
+        customSoundJob?.cancel()
+        customSoundJob = viewModelScope.launch {
+            val res = try {
+                withContext(Dispatchers.IO) { copyCustomTuneSound(uri) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            if (res == null) {
+                messages.tryEmit("设置过渡声音失败：请选择常见音频文件（mp3/wav/m4a/aac/ogg/flac，≤32MB）")
+                return@launch
+            }
+            val (fileName, display) = res
+            val old = AudioFx.customTuneSoundFile(application)
+            AudioFx.setCustomTuneSound(application, fileName, display)
+            _ui.update { it.copy(tuneCustomSoundName = display) }
+            // 新文件已写入并落库后再删除旧文件；失败时旧配置保持不动
+            if (old != null && old.absolutePath != java.io.File(application.filesDir, fileName).absolutePath) {
+                runCatching { old.delete() }
+            }
+            cleanupCustomSoundFiles(keep = fileName)
+            messages.tryEmit("已更换过渡声音：$display")
+            syncTuneNoise()
+        }
+    }
+
+    /** 恢复默认调频沙沙声（删除自定义过渡声音文件） */
+    fun clearCustomTuneSound() {
+        customSoundJob?.cancel() // 取消在途复制，避免清完后被旧任务续写回自定义记录
+        customSoundJob = null
+        AudioFx.clearCustomTuneSound(application)
+        cleanupCustomSoundFiles(keep = null)
+        _ui.update { it.copy(tuneCustomSoundName = "") }
+        messages.tryEmit("已恢复默认沙沙声")
+        syncTuneNoise()
+    }
+
+    private suspend fun copyCustomTuneSound(uri: android.net.Uri): Pair<String, String>? {
+        val res = application.contentResolver
+        var display = ""
+        var sizeHint = -1L
+        runCatching {
+            res.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE),
+                null, null, null,
+            )?.use { c ->
+                if (c.moveToFirst()) {
+                    display = c.getString(0).orEmpty()
+                    val si = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (si >= 0 && !c.isNull(si)) sizeHint = c.getLong(si)
+                }
+            }
+        }
+        if (sizeHint > MAX_CUSTOM_SOUND_BYTES) return null
+        val mime = runCatching { res.getType(uri) }.getOrNull().orEmpty()
+        val ext = when {
+            mime == "audio/mpeg" || mime == "audio/mp3" -> "mp3"
+            mime == "audio/mp4" || mime == "audio/m4a" || mime == "audio/x-m4a" -> "m4a"
+            mime == "audio/aac" || mime == "audio/x-aac" -> "aac"
+            mime == "audio/wav" || mime == "audio/x-wav" || mime == "audio/wave" -> "wav"
+            mime == "audio/ogg" || mime == "audio/vorbis" -> "ogg"
+            mime == "audio/flac" || mime == "audio/x-flac" -> "flac"
+            else -> {
+                val e = display.substringAfterLast('.', "").lowercase(java.util.Locale.US)
+                if (e in listOf("mp3", "m4a", "aac", "wav", "ogg", "flac", "opus")) e else "mp3"
+            }
+        }
+        // 每次用唯一文件名：替换正在播放的自定义声时路径必变→MediaPlayer 重启读新文件；失败也不动旧文件
+        val fileName = "tune_custom_sound_${System.currentTimeMillis()}_${kotlin.random.Random.nextInt(1000, 9999)}.$ext"
+        val dst = java.io.File(application.filesDir, fileName)
+        val tmp = java.io.File(application.filesDir, "$fileName.tmp")
+        var ok = false
+        try {
+            res.openInputStream(uri)?.use { input ->
+                java.io.FileOutputStream(tmp).use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        kotlin.coroutines.coroutineContext.ensureActive() // 重复选择时取消旧复制
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_CUSTOM_SOUND_BYTES) return null // 边读边限，避免先写爆内部存储
+                        out.write(buf, 0, n)
+                    }
+                    out.flush()
+                    runCatching { out.fd.sync() }
+                }
+            } ?: return null
+            if (!tmp.isFile || tmp.length() <= 0L) return null
+            // 同目录原子改名到唯一目标；不覆盖、不先删旧文件
+            if (!tmp.renameTo(dst)) return null
+            ok = true
+        } finally {
+            if (!ok) {
+                runCatching { tmp.delete() }
+                runCatching { dst.delete() }
+            }
+        }
+        return fileName to display.trim().ifBlank { "自定义过渡声" }
+    }
+
+    /** 清理自定义过渡声音残留文件（旧代文件、.tmp），保留当前使用的 fileName */
+    private fun cleanupCustomSoundFiles(keep: String?) {
+        runCatching {
+            application.filesDir.listFiles()?.forEach { f ->
+                val n = f.name
+                if (n.startsWith("tune_custom_sound") && n != keep) f.delete()
+            }
+        }
     }
 
     /** 灵动岛 / 胶囊兼容开关：切换系统 MediaStyle 通知，立即生效 */
@@ -2630,7 +2766,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         store.volume = nv
         if (!holdMuted) controller?.volume = nv // 切台过渡中旧台保持静音，不因拖音量重新出声
         _ui.update { it.copy(volume = nv) }
-        if (TuneNoise.isRunning()) TuneNoise.setVolume(nv)
+        // 过渡声（默认沙沙/自定义）跟随应用总音量（即使淡出收尾也更新；真正播放由 syncTuneNoise 同步）
+        TuneNoise.setVolume(nv)
+        TuneCustomSound.setVolume(nv)
         scheduleSave()
     }
 
@@ -2654,15 +2792,40 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val stopped = s.playback == Playback.PAUSED || s.playback == Playback.IDLE || s.playback == Playback.ERROR
         val gap = s.playback == Playback.LOADING && c != null && c.playWhenReady && !c.isPlaying
         val need = s.tuneNoiseEnabled && !stopped && (tuneNoiseHold || gap)
-        if (need) TuneNoise.start(application, effectiveBaseVolume(), s.tuneNoiseVolume) else TuneNoise.stop()
+        if (need) startTransitionSound() else stopTransitionSound()
     }
 
-    /** 点击切台立即开始过渡：沙沙声淡入 + 旧台淡出（交叉衔接，不等取流/测速） */
+    /** 按当前配置播放过渡声：有自定义过渡声音文件→播该文件；否则播合成沙沙声（含起伏感设置） */
+    private fun startTransitionSound() {
+        val s = _ui.value
+        val custom = AudioFx.customTuneSoundFile(application)
+        if (custom != null && !TuneCustomSound.failedFor(custom.absolutePath)) {
+            TuneNoise.stop()
+            TuneCustomSound.start(application, custom.absolutePath, effectiveBaseVolume(), s.tuneNoiseVolume)
+            // prepare 失败（格式损坏/不支持）时没有回调：短延迟复查一次，失败则立即回退默认沙沙
+            val path = custom.absolutePath
+            viewModelScope.launch {
+                delay(250)
+                if (TuneCustomSound.failedFor(path) && _ui.value.tuneNoiseEnabled) syncTuneNoise()
+            }
+        } else {
+            // 未设置/文件丢失/该文件已确认无法播放（格式损坏）→ 回退默认合成沙沙声
+            TuneCustomSound.stop()
+            TuneNoise.start(application, effectiveBaseVolume(), s.tuneNoiseVolume, s.tuneNoiseFlutter)
+        }
+    }
+
+    private fun stopTransitionSound() {
+        TuneNoise.stop()
+        TuneCustomSound.stop()
+    }
+
+    /** 点击切台立即开始过渡：过渡声淡入 + 旧台淡出（交叉衔接，不等取流/测速） */
     private fun startTuneNoiseSwitch() {
         switchTargetLoaded = false
         if (!AudioFx.tuneNoiseEnabled) return
         tuneNoiseHold = true
-        TuneNoise.start(application, effectiveBaseVolume(), _ui.value.tuneNoiseVolume)
+        startTransitionSound()
         val c = controller ?: return
         if (!c.isPlaying) return
         holdMuted = true
@@ -2754,7 +2917,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 cancelVolumeRamp()
                 controller?.volume = _ui.value.volume
             }
-            if (TuneNoise.isRunning()) TuneNoise.setVolume(effectiveBaseVolume())
+            TuneNoise.setVolume(effectiveBaseVolume())
+            TuneCustomSound.setVolume(effectiveBaseVolume())
             return
         }
         val until = System.currentTimeMillis() + minutes * 60_000L
@@ -2766,7 +2930,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             cancelVolumeRamp()
             controller?.volume = effectiveBaseVolume()
         }
-        if (TuneNoise.isRunning()) TuneNoise.setVolume(effectiveBaseVolume())
+        TuneNoise.setVolume(effectiveBaseVolume())
+        TuneCustomSound.setVolume(effectiveBaseVolume())
         sleepJob = viewModelScope.launch {
             while (isActive) {
                 val remain = until - System.currentTimeMillis()
@@ -2777,7 +2942,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     volumeEpoch++
                     val f = _ui.value.volume * AudioFxMath.sleepFadeFactor(remain)
                     if (!holdMuted) controller?.volume = f
-                    if (TuneNoise.isRunning()) TuneNoise.setVolume(f)
+                    TuneNoise.setVolume(f)
+                    TuneCustomSound.setVolume(f)
                 }
                 delay(500)
             }
@@ -3939,10 +4105,20 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     put("reverbPreset", AudioFx.reverbPreset)
                     put("tuneNoiseEnabled", AudioFx.tuneNoiseEnabled)
                     put("tuneNoiseVolume", AudioFx.tuneNoiseVolume)
+                    put("tuneNoiseVolumeScaled", true)
+                    put("tuneNoiseFlutter", AudioFx.tuneNoiseFlutter)
                 })
             }
         }
         return o.toString(1)
+    }
+
+    /** 备份里的沙沙大小：新备份标了 tuneNoiseVolumeScaled=true；v1.26.0 旧备份为旧标定（旧 15%=新 50%）→ 换算 */
+    private fun backupTuneNoiseVolume(fx: JSONObject): Float {
+        if (!fx.has("tuneNoiseVolume")) return AudioFx.tuneNoiseVolume
+        val raw = fx.optDouble("tuneNoiseVolume", AudioFx.tuneNoiseVolume.toDouble()).toFloat()
+        return if (fx.optBoolean("tuneNoiseVolumeScaled", false)) raw.coerceIn(0f, 1f)
+        else (raw / com.chunlei.radio.player.TuneNoiseSynth.LEVEL_SPAN).coerceIn(0f, 1f)
     }
 
     /** 备份/蓝牙导入时恢复音效设置（无 fx 字段的旧备份保持当前设置不变） */
@@ -3967,7 +4143,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 reverbEnabled = fx.optBoolean("reverbEnabled", false),
                 reverbPreset = fx.optInt("reverbPreset", 0),
                 tuneNoiseEnabled = fx.optBoolean("tuneNoiseEnabled", AudioFx.tuneNoiseEnabled),
-                tuneNoiseVolume = fx.optDouble("tuneNoiseVolume", AudioFx.tuneNoiseVolume.toDouble()).toFloat(),
+                tuneNoiseVolume = backupTuneNoiseVolume(fx),
+                tuneNoiseFlutter = fx.optDouble("tuneNoiseFlutter", AudioFx.tuneNoiseFlutter.toDouble()).toFloat(),
             )
             _ui.update {
                 it.copy(
@@ -3984,9 +4161,12 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     reverbPreset = AudioFx.reverbPreset,
                     tuneNoiseEnabled = AudioFx.tuneNoiseEnabled,
                     tuneNoiseVolume = AudioFx.tuneNoiseVolume,
+                    tuneNoiseFlutter = AudioFx.tuneNoiseFlutter,
                 )
             }
             TuneNoise.setLevel(AudioFx.tuneNoiseVolume)
+            TuneNoise.setFlutter(AudioFx.tuneNoiseFlutter)
+            TuneCustomSound.setLevel(AudioFx.tuneNoiseVolume)
             // 备份把调谐声恢复为关闭时：若正处于切台过渡，结束过渡并恢复音量/停沙沙
             if (!AudioFx.tuneNoiseEnabled && tuneNoiseHold) clearSwitchNoiseHold()
         }
@@ -4069,6 +4249,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         holdMuted = false
         cancelVolumeRamp()
         TuneNoise.stop()
+        TuneCustomSound.stop()
         // 若恰在换台淡出/睡眠渐隐中途销毁：先把基准音量恢复再释放，避免后台服务一直处于静音/小音量
         sleepUntilMs = 0L
         runCatching { controller?.volume = effectiveBaseVolume() }
