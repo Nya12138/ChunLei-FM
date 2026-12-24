@@ -193,6 +193,8 @@ data class UiState(
     val tuneNoiseVolume: Float = 0.50f,
     /** 沙沙起伏感（0..1，默认 0.50 → 深度 0.225；仅默认合成沙沙声） */
     val tuneNoiseFlutter: Float = 0.50f,
+    /** 播放中缓冲/中断留白时是否也补过渡声（默认关：只在切台/换源过渡播放） */
+    val tuneNoiseOnInterrupt: Boolean = false,
     /** 自定义过渡声音显示名（空 = 使用默认沙沙声；本机文件，不随备份/蓝牙同步） */
     val tuneCustomSoundName: String = "",
 )
@@ -691,6 +693,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     tuneNoiseEnabled = AudioFx.tuneNoiseEnabled,
                     tuneNoiseVolume = AudioFx.tuneNoiseVolume,
                     tuneNoiseFlutter = AudioFx.tuneNoiseFlutter,
+                    tuneNoiseOnInterrupt = AudioFx.tuneNoiseOnInterrupt,
                     tuneCustomSoundName = if (AudioFx.customTuneSoundFile(application) != null) AudioFx.tuneCustomSoundName else "",
                 )
             }
@@ -2343,6 +2346,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         _ui.update { it.copy(tuneNoiseFlutter = nv) }
     }
 
+    /** 播放中缓冲/中断留白是否补过渡声（默认关：只在切台/换源过渡播放） */
+    fun setTuneNoiseOnInterrupt(v: Boolean) {
+        AudioFx.setTuneNoiseOnInterrupt(application, v)
+        _ui.update { it.copy(tuneNoiseOnInterrupt = v) }
+        syncTuneNoise()
+    }
+
     /** 选择自定义过渡声音文件（复制到应用内部存储，替换默认沙沙声；仅本机有效，不随备份/蓝牙同步） */
     fun setCustomTuneSound(uri: android.net.Uri) {
         customSoundJob?.cancel()
@@ -2790,7 +2800,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val s = _ui.value
         val c = controller
         val stopped = s.playback == Playback.PAUSED || s.playback == Playback.IDLE || s.playback == Playback.ERROR
-        val gap = s.playback == Playback.LOADING && c != null && c.playWhenReady && !c.isPlaying
+        // 中途缓冲/中断留白是否补过渡声由独立开关决定（默认关：只在切台/换源过渡 hold 期间播放）
+        val gap = s.tuneNoiseOnInterrupt && s.playback == Playback.LOADING && c != null && c.playWhenReady && !c.isPlaying
         val need = s.tuneNoiseEnabled && !stopped && (tuneNoiseHold || gap)
         if (need) startTransitionSound() else stopTransitionSound()
     }
@@ -4107,6 +4118,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     put("tuneNoiseVolume", AudioFx.tuneNoiseVolume)
                     put("tuneNoiseVolumeScaled", true)
                     put("tuneNoiseFlutter", AudioFx.tuneNoiseFlutter)
+                    put("tuneNoiseOnInterrupt", AudioFx.tuneNoiseOnInterrupt)
                 })
             }
         }
@@ -4145,6 +4157,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 tuneNoiseEnabled = fx.optBoolean("tuneNoiseEnabled", AudioFx.tuneNoiseEnabled),
                 tuneNoiseVolume = backupTuneNoiseVolume(fx),
                 tuneNoiseFlutter = fx.optDouble("tuneNoiseFlutter", AudioFx.tuneNoiseFlutter.toDouble()).toFloat(),
+                tuneNoiseOnInterrupt = fx.optBoolean("tuneNoiseOnInterrupt", AudioFx.tuneNoiseOnInterrupt),
             )
             _ui.update {
                 it.copy(
@@ -4162,6 +4175,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     tuneNoiseEnabled = AudioFx.tuneNoiseEnabled,
                     tuneNoiseVolume = AudioFx.tuneNoiseVolume,
                     tuneNoiseFlutter = AudioFx.tuneNoiseFlutter,
+                    tuneNoiseOnInterrupt = AudioFx.tuneNoiseOnInterrupt,
                 )
             }
             TuneNoise.setLevel(AudioFx.tuneNoiseVolume)
@@ -4169,6 +4183,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             TuneCustomSound.setLevel(AudioFx.tuneNoiseVolume)
             // 备份把调谐声恢复为关闭时：若正处于切台过渡，结束过渡并恢复音量/停沙沙
             if (!AudioFx.tuneNoiseEnabled && tuneNoiseHold) clearSwitchNoiseHold()
+            syncTuneNoise()
         }
     }
 

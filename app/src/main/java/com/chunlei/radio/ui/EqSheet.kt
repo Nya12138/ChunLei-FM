@@ -357,6 +357,24 @@ private fun TunePanel(theme: AppTheme, state: UiState, vm: RadioViewModel, onPic
             }
             FxChip(theme, if (state.tuneCustomSoundName.isBlank()) "更换声音" else "更换", false, onClick = onPickCustomSound)
         }
+        Spacer(Modifier.height(4.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                .background(theme.sheetInk.copy(alpha = 0.04f))
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("播放中断时补沙沙声", color = theme.sheetInk, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "关闭（默认）：只在切台/换源过渡播放；开启：播放中网络中断/缓冲留白也补过渡声",
+                    color = theme.sheetMuted, fontSize = 10.5.sp, lineHeight = 14.sp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            FxSwitch(theme, state.tuneNoiseOnInterrupt) { vm.setTuneNoiseOnInterrupt(!state.tuneNoiseOnInterrupt) }
+        }
         Spacer(Modifier.height(8.dp))
         FxNote(theme, "开启：点击台2 立即开始「台1 淡出 + 过渡声淡入」交叉过渡（取流/缓冲期间保持过渡声），台2 出声瞬间「过渡声淡出 + 台2 淡入」。关闭：回到「台1 淡出 → 安静等待 → 台2 淡入」。默认沙沙大小 50% 为正常基准（受应用总音量与系统媒体音量控制）、起伏感 0–100%（0=平稳）仅作用于默认沙沙；可「更换声音」用本机音频替换中间过渡声（仅本机有效、不随备份/蓝牙同步；自定义时大小按文件原音量 0–100%）。暂停/停止不播放；调谐为独立过渡开关，不计入顶部当前音效汇总与「全部关闭」。")
     }

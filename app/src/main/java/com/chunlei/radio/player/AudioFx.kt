@@ -26,6 +26,8 @@ object AudioFx {
     private const val K_TUNE_NOISE_SCALED = "tune_noise_scaled"
     /** 沙沙起伏感（0..1，默认 0.50 → 深度 0.225，约 0.55~1.0；仅作用默认合成沙沙声） */
     private const val K_TUNE_NOISE_FLUTTER = "tune_noise_flutter"
+    /** 播放中缓冲/中断留白时是否也补过渡声（默认关：只在切台/换源过渡播放） */
+    private const val K_TUNE_ON_INTERRUPT = "tune_noise_on_interrupt"
     /** 自定义过渡声音：内部文件名 + 原始显示名（本机有效，不随备份/蓝牙传输） */
     private const val K_TUNE_CUSTOM_FILE = "tune_custom_file"
     private const val K_TUNE_CUSTOM_NAME = "tune_custom_name"
@@ -87,6 +89,9 @@ object AudioFx {
     @Volatile
     var tuneNoiseFlutter: Float = TUNE_NOISE_FLUTTER_DEFAULT
         private set
+    @Volatile
+    var tuneNoiseOnInterrupt: Boolean = false
+        private set
     /** 自定义过渡声音显示名（空=用默认合成沙沙声） */
     @Volatile
     var tuneCustomSoundName: String = ""
@@ -121,6 +126,7 @@ object AudioFx {
                     .putBoolean(K_TUNE_NOISE_SCALED, true).apply()
             }
             tuneNoiseFlutter = sp.getFloat(K_TUNE_NOISE_FLUTTER, TUNE_NOISE_FLUTTER_DEFAULT).coerceIn(0f, 1f)
+            tuneNoiseOnInterrupt = sp.getBoolean(K_TUNE_ON_INTERRUPT, false)
             tuneCustomSoundName = sp.getString(K_TUNE_CUSTOM_NAME, "").orEmpty()
             inited = true
         }
@@ -189,6 +195,12 @@ object AudioFx {
         tuneNoiseFlutter = nv
     }
 
+    /** 播放中缓冲/中断留白是否补沙沙/过渡声（默认关：只在切台/换源过渡播放） */
+    fun setTuneNoiseOnInterrupt(ctx: Context, v: Boolean) {
+        edit(ctx) { it.putBoolean(K_TUNE_ON_INTERRUPT, v) }
+        tuneNoiseOnInterrupt = v
+    }
+
     /** 自定义过渡声音文件（存在且非空才有效） */
     fun customTuneSoundFile(ctx: Context): java.io.File? {
         init(ctx)
@@ -228,6 +240,7 @@ object AudioFx {
         tuneNoiseEnabled: Boolean = this.tuneNoiseEnabled,
         tuneNoiseVolume: Float = this.tuneNoiseVolume,
         tuneNoiseFlutter: Float = this.tuneNoiseFlutter,
+        tuneNoiseOnInterrupt: Boolean = this.tuneNoiseOnInterrupt,
     ) {
         init(ctx)
         val bl = bassLevel.coerceIn(0, BASS_LABELS.lastIndex)
@@ -241,6 +254,7 @@ object AudioFx {
                 .putFloat(K_TUNE_NOISE_VOL, tuneNoiseVolume.coerceIn(0f, 1f))
                 .putBoolean(K_TUNE_NOISE_SCALED, true)
                 .putFloat(K_TUNE_NOISE_FLUTTER, tuneNoiseFlutter.coerceIn(0f, 1f))
+                .putBoolean(K_TUNE_ON_INTERRUPT, tuneNoiseOnInterrupt)
         }
         this.bassEnabled = bassEnabled
         this.bassLevel = bl
@@ -251,5 +265,6 @@ object AudioFx {
         this.tuneNoiseEnabled = tuneNoiseEnabled
         this.tuneNoiseVolume = tuneNoiseVolume.coerceIn(0f, 1f)
         this.tuneNoiseFlutter = tuneNoiseFlutter.coerceIn(0f, 1f)
+        this.tuneNoiseOnInterrupt = tuneNoiseOnInterrupt
     }
 }
