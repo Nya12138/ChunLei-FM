@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 enum class GlyphKind {
     PIN, GRID, HEART, PLUS, SLIDERS, SEARCH, CLOSE, CHECK, TRASH, EDIT, COPY, REFRESH,
     PLAY, PAUSE, PREV, NEXT, MORE, BOOKMARK, WAVE, EYE_OFF, BAN, GLOBE,
+    REC, STOP, SHARE,
 }
 
 @Composable
@@ -166,6 +167,23 @@ fun Glyph(
                 ln(3.6f, 12f, 20.4f, 12f)
                 ln(5.3f, 7.8f, 18.7f, 7.8f)
                 ln(5.3f, 16.2f, 18.7f, 16.2f)
+            }
+            GlyphKind.REC -> {
+                // 录制：圆环 + 实心圆点（filled 时圆点放大）
+                circ(12f, 12f, 7.4f)
+                circ(12f, 12f, if (filled) 4.6f else 3.8f, true)
+            }
+            GlyphKind.STOP -> {
+                // 停止：实心圆角方块
+                rr(6.4f, 6.4f, 11.2f, 11.2f, 2.4f, true)
+            }
+            GlyphKind.SHARE -> {
+                // 分享：三个圆点 + 两条连线
+                ln(8f, 11.2f, 15.6f, 6.6f)
+                ln(8f, 12.8f, 15.6f, 17.4f)
+                circ(6f, 12f, 2.2f, true)
+                circ(17.6f, 5.4f, 2.2f, true)
+                circ(17.6f, 18.6f, 2.2f, true)
             }
         }
     }

@@ -35,6 +35,13 @@ import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
 import com.chunlei.radio.data.ProgSlot
 import com.chunlei.radio.data.ProgramCache
+import com.chunlei.radio.data.AudioProbe
+import com.chunlei.radio.data.RecFormat
+import com.chunlei.radio.data.RecordingSegmentTracker
+import com.chunlei.radio.data.RecordingItem
+import com.chunlei.radio.data.RecordingMeta
+import com.chunlei.radio.data.RecordingSettings
+import com.chunlei.radio.data.RecordingStore
 import com.chunlei.radio.data.Province
 import com.chunlei.radio.data.StationSchedule
 import com.chunlei.radio.data.RadioDb
@@ -62,6 +69,8 @@ import com.chunlei.radio.player.AudioFxMath
 import com.chunlei.radio.player.TuneCustomSound
 import com.chunlei.radio.player.TuneNoise
 import com.chunlei.radio.player.AudioLoudness
+import com.chunlei.radio.player.AudioRecorder
+import com.chunlei.radio.player.WavHeader
 import com.chunlei.radio.player.RadioBridge
 import com.chunlei.radio.probe.LinkProbe
 import com.chunlei.radio.theme.LauncherIcons
@@ -93,6 +102,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlin.coroutines.coroutineContext
+import java.io.File
 import java.util.Locale
 
 enum class Playback { IDLE, LOADING, PLAYING, PAUSED, ERROR }
@@ -205,6 +215,25 @@ data class UiState(
     val updateProgress: Float = -1f,
     val updateReadyPath: String = "",
     val updateLatestTag: String = "",
+    /** 电台录制：总开关（默认开）/ 录制中状态 / 录制格式设置 / 本机录音列表 */
+    val recEnabled: Boolean = true,
+    val recActive: Boolean = false,
+    val recElapsedMs: Long = 0L,
+    val recSizeBytes: Long = 0L,
+    val recTitle: String = "",
+    /** 录制格式设置：编码（wav / m4a）、采样率（0=跟随原流/44100/48000）、声道（2/1）、AAC 码率 kbps */
+    val recFormat: String = RecFormat.WAV,
+    val recSampleRate: Int = 0,
+    val recChannels: Int = 2,
+    val recAacBitrate: Int = 128,
+    /** 当前正在录制会话实际使用的格式/采样率/声道/码率（录制中修改设置不影响当前录音，仅下次生效） */
+    val recActiveFormat: String = "",
+    val recActiveSampleRate: Int = 0,
+    val recActiveChannels: Int = 0,
+    val recActiveBitrate: Int = 0,
+    val recordings: List<RecordingItem> = emptyList(),
+    /** 无法探测出有效音频的损坏/半成品录音文件（应用异常退出可能造成），可在录音页确认后清理 */
+    val brokenRecordings: List<String> = emptyList(),
 )
 
 class RadioViewModel(app: Application) : AndroidViewModel(app) {
@@ -217,7 +246,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private val worldGeo: WorldGeo get() = WorldGeo.get() ?: WorldGeo.EMPTY
 
     private val _ui = MutableStateFlow(
-        UiState(provs = db.provinces, provOrder = db.provOrder, volume = store.volume)
+        UiState(
+            provs = db.provinces, provOrder = db.provOrder, volume = store.volume,
+            recEnabled = RecordingSettings.enabled(app),
+            recFormat = RecordingSettings.format(app),
+            recSampleRate = RecordingSettings.sampleRate(app),
+            recChannels = RecordingSettings.channels(app),
+            recAacBitrate = RecordingSettings.aacBitrateKbps(app),
+        )
     )
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
@@ -244,6 +280,23 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var customSoundJob: Job? = null
     /** 版本更新检查/下载任务 */
     private var updateJob: Job? = null
+    /** 录音计时协程（录制中每 500ms 刷新已录时长/大小，并兜底捕捉播放异常） */
+    private var recTicker: Job? = null
+    /** 录音列表扫描代次（并发扫描时只采纳最新一次结果）与当前扫描任务 */
+    private var recScanSeq = 0
+    private var recScanJob: Job? = null
+    /** ViewModel 已销毁：录音收尾回调不再更新 UI（但仍会补写最终元数据） */
+    @Volatile
+    private var recCleared = false
+    /** 当前录制会话的输出文件路径与会话 ID（ID 用于区分同名路径的先后会话） */
+    private var recPath: String = ""
+    private var recSessionId: Long = 0L
+    /** 每次录制会话（按会话 ID）的节目分段状态机；按会话归档，收尾回调晚到/ViewModel 重建时也能对应到原文件 */
+    private val recTrackersBySession = HashMap<Long, RecordingSegmentTracker>()
+    /** 录音收尾回调监听（保存为字段用于 onCleared 时安全摘除，避免旧 ViewModel 被单例长期持有） */
+    private val recListener: (AudioRecorder.Finished) -> Unit = { f -> onRecFinished(f) }
+    /** 录音文件探测缓存（按路径 + size:mtime 签名缓存 MediaExtractor/MMR 结果，避免每次刷新全量重探测） */
+    private val recProbeCache = java.util.concurrent.ConcurrentHashMap<String, Pair<String, AudioProbe?>>()
     private var cands: List<String> = emptyList()
     private var candIdx = 0
     private var pendingStation: Station? = null
@@ -713,6 +766,15 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             _ui.map { Triple(it.playback, it.tuneNoiseEnabled, Triple(it.volume, it.tuneNoiseVolume, it.tuneNoiseFlutter)) }
                 .distinctUntilChanged()
                 .collect { syncTuneNoise() }
+        }
+        // 电台录制：写线程收尾回调（主线程）→ 写最终元数据、复位状态、刷新录音列表并提示；冷启动扫描本机已有录音
+        AudioRecorder.onFinished = recListener
+        refreshRecordings()
+        // 录制期间跟踪当前节目变化（节目边界）：按录制偏移自动切换节目段
+        viewModelScope.launch {
+            _ui.map { Triple(it.nowProgram, it.nowProgramTime, it.recActive) }
+                .distinctUntilChanged()
+                .collect { t -> if (t.third) onRecProgramChanged(t.first, t.second) }
         }
 
         // 重活（读 5MB 目录清单 / 建 5 万台列表）放后台线程，首帧立即显示，实现秒开
@@ -1511,6 +1573,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      *             为空（程序内部续播/重试/切台等）则保持原播放队列不变。
      */
     fun play(st: Station, from: List<Station>? = null) {
+        // 切到别的电台：先结束当前录制（保存已录部分），避免旧台被静音后的 PCM 混进新录音
+        if (isRecordingNow() && currentStation?.id != st.id) stopRecording()
         if (from != null && from.isNotEmpty()) {
             val ids = from.map { it.id }.filter { it.isNotBlank() }
             applyPlayQueue(if (st.id in ids) ids else listOf(st.id) + ids, anchorId = st.id)
@@ -2875,6 +2939,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun stopPlayback() {
+        if (isRecordingNow()) stopRecording() // 停止播放前先结束录制，保存已录内容
         candToken++
         watchdog?.cancel()
         bufferWatch?.cancel()
@@ -2902,6 +2967,355 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         syncTuneNoise()
+    }
+
+    // ============================================================ 电台录制
+
+    /** 一次录音列表扫描的结果：可展示的录音 + 无法探测/损坏的文件路径 */
+    private data class RecScanResult(val items: List<RecordingItem>, val broken: List<String>)
+
+    private fun recDir(): File = File(application.filesDir, RecordingMeta.DIR)
+
+    /**
+     * 扫描 files/recordings 下的 WAV / M4A（IO 线程调用）：
+     *  - 排除正在录制或已停止但写线程仍在收尾的文件（`AudioRecorder.isPathBusy`）；
+     *  - 优先同名 `.meta.json`（台名/时间/格式/节目段），无 meta 或旧录音按文件名 + WAV 头 / M4A 媒体探测兜底；
+     *  - 探测结果按 `路径 + (size:mtime)` 缓存，避免每次刷新全量重探测；文件变更后自动重新探测；
+     *  - 探测失败 / 时长为 0 且无 meta 兜底的文件归入 broken（录音页可确认清理）；顺带清理孤儿 meta 与过期 tmp。
+     */
+    private fun scanRecordings(): RecScanResult {
+        val dir = recDir()
+        if (!dir.isDirectory) return RecScanResult(emptyList(), emptyList())
+        runCatching { RecordingStore.cleanupOrphans(dir, System.currentTimeMillis()) }
+        val files = dir.listFiles { f -> f.isFile && RecordingMeta.isAudioFile(f.name) }
+            ?: return RecScanResult(emptyList(), emptyList())
+        val out = ArrayList<RecordingItem>(files.size)
+        val broken = ArrayList<String>()
+        val seen = HashSet<String>()
+        for (f in files) {
+            if (AudioRecorder.isPathBusy(f.absolutePath)) continue
+            seen.add(f.absolutePath)
+            val format = RecordingMeta.formatOf(f.name)
+            val meta = RecordingStore.read(f)
+            val sig = f.length().toString() + ":" + f.lastModified()
+            val cached = recProbeCache[f.absolutePath]
+            val probe: AudioProbe?
+            if (cached != null && cached.first == sig) {
+                probe = cached.second
+            } else {
+                probe = runCatching { RecordingStore.probe(f, format) }.getOrNull()
+                recProbeCache[f.absolutePath] = sig to probe
+            }
+            if (probe == null) {
+                broken.add(f.absolutePath)
+                continue
+            }
+            val dur = probe.durationMs.takeIf { it > 0L } ?: meta?.durationMs?.takeIf { it > 0L }
+            if (dur == null) {
+                broken.add(f.absolutePath)
+                continue
+            }
+            val created = meta?.createdAtMs?.takeIf { it > 0L }
+                ?: RecordingMeta.timestampOf(f.name) ?: f.lastModified()
+            val sr: Int
+            val ch: Int
+            if (format == RecFormat.WAV) {
+                sr = probe.sampleRate.takeIf { it > 0 } ?: meta?.sampleRate ?: 0
+                ch = probe.channels.takeIf { it > 0 } ?: meta?.channels ?: 0
+            } else {
+                sr = meta?.sampleRate?.takeIf { it > 0 } ?: probe.sampleRate
+                ch = meta?.channels?.takeIf { it > 0 } ?: probe.channels
+            }
+            out += RecordingItem(
+                id = f.name, path = f.absolutePath,
+                stationName = meta?.stationName?.takeIf { it.isNotBlank() } ?: RecordingMeta.titleOf(f.name),
+                createdAtMs = created, durationMs = dur, sizeBytes = f.length(),
+                format = format, sampleRate = sr, channels = ch,
+                bitrateKbps = if (format == RecFormat.M4A) (meta?.bitrateKbps ?: 0) else 0,
+                segments = meta?.segments.orEmpty(),
+            )
+        }
+        // 清理缓存里已不存在文件的条目（busy 中的文件保留缓存）
+        for (k in recProbeCache.keys.toList()) {
+            if (k !in seen && !File(k).isFile && !AudioRecorder.isPathBusy(k)) recProbeCache.remove(k)
+        }
+        val sorted = out.sortedWith(compareByDescending<RecordingItem> { it.createdAtMs }.thenByDescending { it.id })
+        return RecScanResult(sorted, broken)
+    }
+
+    /** 重新扫描本机录音列表（后台线程扫描，取消旧任务并只采纳最新一次结果） */
+    fun refreshRecordings() {
+        val seq = ++recScanSeq
+        recScanJob?.cancel()
+        recScanJob = viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching { scanRecordings() }.getOrElse { RecScanResult(emptyList(), emptyList()) }
+            }
+            if (seq == recScanSeq) _ui.update { it.copy(recordings = res.items, brokenRecordings = res.broken) }
+        }
+    }
+
+    /** 是否正在录制（含停止后写线程尚未回传结果的瞬间） */
+    fun isRecordingNow(): Boolean = _ui.value.recActive || AudioRecorder.isRecording()
+
+    fun toggleRecording() {
+        if (isRecordingNow()) stopRecording() else startRecording()
+    }
+
+    // ---------- 录音功能总开关 / 录制格式设置（管理页）
+
+    /** 录音功能总开关：关闭后底部「录音」页与播放页录制按钮隐藏（已录制文件保留）；正在录制则先结束保存 */
+    fun setRecEnabled(v: Boolean) {
+        val wasRec = isRecordingNow()
+        if (RecordingSettings.enabled(application) != v) RecordingSettings.setEnabled(application, v)
+        if (!v && wasRec) stopRecording()
+        _ui.update { it.copy(recEnabled = v) }
+        // 正在录制时由收尾回调统一提示「录制已保存…」，避免这里再发一条被随后覆盖
+        if (!(v == false && wasRec)) {
+            messages.tryEmit(if (v) "录音功能已开启" else "录音功能已关闭（已录制的文件仍保留）")
+        }
+    }
+
+    fun setRecFormat(f: String) {
+        val v = RecFormat.of(f)
+        RecordingSettings.setFormat(application, v)
+        _ui.update { it.copy(recFormat = v) }
+        if (isRecordingNow()) messages.tryEmit("格式设置已保存，下次录制生效")
+    }
+
+    fun setRecSampleRate(rate: Int) {
+        val v = if (rate in RecordingSettings.SAMPLE_RATE_OPTIONS) rate else RecordingSettings.SAMPLE_FOLLOW
+        RecordingSettings.setSampleRate(application, v)
+        _ui.update { it.copy(recSampleRate = v) }
+        if (isRecordingNow()) messages.tryEmit("采样率设置已保存，下次录制生效")
+    }
+
+    fun setRecChannels(ch: Int) {
+        val v = if (ch == 1) 1 else 2
+        RecordingSettings.setChannels(application, v)
+        _ui.update { it.copy(recChannels = v) }
+        if (isRecordingNow()) messages.tryEmit("声道设置已保存，下次录制生效")
+    }
+
+    fun setRecAacBitrate(kbps: Int) {
+        val v = if (kbps in RecordingSettings.BITRATE_OPTIONS) kbps else RecordingSettings.BITRATE_DEFAULT
+        RecordingSettings.setAacBitrateKbps(application, v)
+        _ui.update { it.copy(recAacBitrate = v) }
+        if (isRecordingNow()) messages.tryEmit("AAC 码率设置已保存，下次录制生效")
+    }
+
+    fun startRecording() {
+        val s = _ui.value
+        val st = s.current
+        if (isRecordingNow()) return
+        if (!s.recEnabled) {
+            messages.tryEmit("录音功能已关闭，可在管理页开启")
+            return
+        }
+        if (st == null) {
+            messages.tryEmit("请先选择一个电台")
+            return
+        }
+        if (s.playback != Playback.PLAYING && s.playback != Playback.LOADING) {
+            messages.tryEmit("播放中才能开始录制")
+            return
+        }
+        // 切台过渡中（旧台已被压到静音、新台尚未出声）：此刻旁路里仍是旧台（已静音）的 PCM，等新台出声再录
+        if (tuneNoiseHold && holdMuted) {
+            messages.tryEmit("正在切换电台，稍候片刻再开始录制")
+            return
+        }
+        if (AudioRecorder.freeBytes(application) < RecordingMeta.MIN_FREE_BYTES) {
+            messages.tryEmit("存储空间不足（至少需要 ${RecordingMeta.formatSize(RecordingMeta.MIN_FREE_BYTES)}）")
+            return
+        }
+        val config = RecordingSettings.config(application)
+        val started = AudioRecorder.start(application, st.name, config)
+        if (started == null) {
+            messages.tryEmit("无法开始录制：${AudioRecorder.lastError ?: "未知错误"}")
+            return
+        }
+        recPath = started.path
+        recSessionId = started.sessionId
+        val tracker = RecordingSegmentTracker()
+        recTrackersBySession[recSessionId] = tracker
+        // 录下开始录制时正在播出的节目（无节目信息则不建段，等节目信息出现时再记）
+        tracker.onProgram(s.nowProgram, s.nowProgramTime, 0L)
+        _ui.update {
+            it.copy(
+                recActive = true, recElapsedMs = 0L, recSizeBytes = 0L, recTitle = st.name,
+                recActiveFormat = config.format, recActiveSampleRate = config.sampleRate,
+                recActiveChannels = config.channels, recActiveBitrate = config.aacBitrateKbps,
+            )
+        }
+        val fmtDesc = RecordingMeta.qualityText(
+            config.format, config.sampleRate, config.channels,
+            if (config.format == RecFormat.M4A) config.aacBitrateKbps else 0,
+        )
+        messages.tryEmit("开始录制：${st.name}（${fmtDesc.ifBlank { RecordingMeta.formatBadge(config.format) }}）")
+        startRecTicker()
+    }
+
+    /** 录制期间当前节目变化（节目边界）：交给该会话的节目分段状态机（偏移 = 已录时长） */
+    private fun onRecProgramChanged(name: String, timeText: String) {
+        if (!_ui.value.recActive || !AudioRecorder.isRecording()) return
+        recTrackersBySession[recSessionId]?.onProgram(name, timeText, AudioRecorder.elapsedMs())
+    }
+
+    /**
+     * 结束录制（用户点击 / 切台 / 停止播放 / 播放异常 / 关闭录音功能）：
+     * 先把节目段与格式落一份临时元数据（即使随后 ViewModel 销毁或进程被杀也能保留信息），
+     * 状态立即复位，最终元数据与提示统一由 [onRecFinished] 收尾。
+     */
+    fun stopRecording() {
+        if (!isRecordingNow()) return
+        recTicker?.cancel()
+        recTicker = null
+        writeProvisionalMeta()
+        AudioRecorder.stop()
+        _ui.update { it.copy(recActive = false, recElapsedMs = 0L, recSizeBytes = 0L) }
+    }
+
+    private fun writeProvisionalMeta() {
+        val path = recPath
+        if (path.isBlank() || !AudioRecorder.isRecording()) return
+        val bytes = AudioRecorder.bytesWritten()
+        if (bytes <= 0L) return
+        val file = File(path)
+        val dur = AudioRecorder.elapsedMs()
+        val fmt = AudioRecorder.currentFormat().ifBlank { RecordingMeta.formatOf(file.name) }
+        val segs = recTrackersBySession[recSessionId]?.snapshot(dur).orEmpty()
+        val item = RecordingItem(
+            id = file.name, path = path,
+            stationName = _ui.value.recTitle.ifBlank { RecordingMeta.titleOf(file.name) },
+            createdAtMs = RecordingMeta.timestampOf(file.name) ?: System.currentTimeMillis(),
+            durationMs = dur,
+            sizeBytes = file.length().takeIf { it > 0L } ?: (bytes + WavHeader.SIZE),
+            format = fmt,
+            sampleRate = AudioRecorder.currentSampleRate(),
+            channels = AudioRecorder.currentChannels(),
+            bitrateKbps = AudioRecorder.currentBitrateKbps(),
+            segments = segs,
+        )
+        RecordingStore.write(file, item)
+    }
+
+    private fun startRecTicker() {
+        recTicker?.cancel()
+        recTicker = viewModelScope.launch {
+            while (isActive) {
+                delay(500)
+                val s = _ui.value
+                if (!s.recActive) break
+                if (!AudioRecorder.isRecording()) {
+                    // 写线程已结束但收尾回调还没到/丢失：先复位录制状态（元数据与列表由回调或下次扫描补全）
+                    _ui.update { it.copy(recActive = false, recElapsedMs = 0L, recSizeBytes = 0L) }
+                    break
+                }
+                val el = AudioRecorder.elapsedMs()
+                val fileLen = File(recPath).length()
+                val by = if (fileLen > 0L) fileLen else AudioRecorder.bytesWritten()
+                if (el != s.recElapsedMs || by != s.recSizeBytes) {
+                    _ui.update { it.copy(recElapsedMs = el, recSizeBytes = by) }
+                }
+                // 播放异常/已停止（没有音频可采）：结束录制并保存已录部分
+                if (s.playback == Playback.ERROR || s.playback == Playback.IDLE) {
+                    stopRecording()
+                    break
+                }
+            }
+        }
+    }
+
+    /** 录制收尾回调（主线程，来自 AudioRecorder 写线程）：写最终元数据、刷新列表并按结果提示 */
+    private fun onRecFinished(f: AudioRecorder.Finished) {
+        val audioFile = File(f.path)
+        val isCurrentSession = f.sessionId == recSessionId
+        // 节目段：优先本次会话实时跟踪的；没有（ViewModel 重建后的晚到回调）则保留磁盘上已有的（临时元数据里的）
+        val tracker = recTrackersBySession.remove(f.sessionId)
+        // 极端情况：旧的 0 字节录音被删后同秒重启同名会话 → 旧收尾回调晚到且路径已被新会话占用，忽略以避免覆盖/清掉新会话状态与元数据
+        if (!isCurrentSession && AudioRecorder.isRecording() && AudioRecorder.currentPath() == f.path) {
+            recTrackersBySession.remove(f.sessionId)
+            return
+        }
+        val segs = if (tracker != null) tracker.snapshot(f.durationMs)
+        else RecordingStore.read(audioFile)?.segments.orEmpty()
+        // 音频文件可能已被外部删除（极端情况）：此时不要为不存在的音频写孤儿 meta
+        val saved = f.hasAudio && audioFile.isFile
+        var metaWarn = ""
+        if (saved) {
+            val item = RecordingItem(
+                id = audioFile.name, path = f.path,
+                stationName = f.stationName.ifBlank { RecordingMeta.titleOf(audioFile.name) },
+                createdAtMs = f.createdAtMs.takeIf { it > 0L }
+                    ?: RecordingMeta.timestampOf(audioFile.name) ?: System.currentTimeMillis(),
+                durationMs = f.durationMs, sizeBytes = f.sizeBytes,
+                format = f.format, sampleRate = f.sampleRate, channels = f.channels,
+                bitrateKbps = f.bitrateKbps, segments = segs,
+            )
+            if (!RecordingStore.write(audioFile, item)) metaWarn = "元数据保存失败（节目信息可能未写入）"
+        } else {
+            RecordingStore.removeMeta(audioFile)
+        }
+        if (isCurrentSession && recPath == f.path) recPath = ""
+        if (recCleared) {
+            // 已随 ViewModel 销毁：收尾元数据已写，顺手摘除单例上的监听（仅当仍是本实例的回调）
+            if (AudioRecorder.onFinished === recListener) AudioRecorder.onFinished = null
+            return
+        }
+        val dur = RecordingMeta.formatDuration(f.durationMs)
+        var msg = when {
+            !saved && !f.hasAudio && f.format == RecFormat.M4A ->
+                if (f.note.isNotBlank()) "M4A 录音未保存：${f.note}" else "M4A 录音未保存"
+            !saved && !f.hasAudio && f.note.isNotBlank() -> "没有录到声音，本次录制未保存（${f.note}）"
+            !saved && !f.hasAudio -> "没有录到声音，本次录制未保存"
+            !saved -> "录音文件不存在，本次录制未保存" + if (f.note.isNotBlank()) "（${f.note}）" else ""
+            f.auto && f.note.isNotBlank() -> "录制已自动结束（${f.note}）：已保存 $dur"
+            f.auto -> "录制已自动结束：已保存 $dur"
+            f.note.isNotBlank() -> "录制已保存 $dur（${f.note}）"
+            else -> "录制已保存：$dur · ${RecordingMeta.formatSize(f.sizeBytes)}"
+        }
+        if (saved && metaWarn.isNotBlank()) msg = "$msg（$metaWarn）"
+        if (saved && !_ui.value.recEnabled) msg = "录音功能已关闭 · $msg"
+        // 上一次录制的收尾回调可能晚于「下一次录制已开始」到达：此时不能动新会话的录制状态与计时协程
+        if (!AudioRecorder.isRecording()) {
+            recTicker?.cancel()
+            recTicker = null
+            if (_ui.value.recActive) {
+                _ui.update { it.copy(recActive = false, recElapsedMs = 0L, recSizeBytes = 0L) }
+            }
+        }
+        refreshRecordings()
+        messages.tryEmit(msg)
+    }
+
+    fun deleteRecording(item: RecordingItem) {
+        recProbeCache.remove(item.path)
+        val ok = RecordingStore.delete(item)
+        messages.tryEmit(if (ok) "已删除录音「${item.stationName}」" else "删除失败：文件不存在或无法删除")
+        if (ok) refreshRecordings()
+    }
+
+    /** 清理损坏/半成品录音文件（扫描识别出的不可探测文件，含其孤儿侧车 meta；删除失败时保留 meta 便于重试） */
+    fun deleteBrokenRecordings() {
+        val paths = _ui.value.brokenRecordings
+        if (paths.isEmpty()) return
+        var n = 0
+        for (p in paths) {
+            if (AudioRecorder.isPathBusy(p)) continue
+            val f = File(p)
+            if (!f.isFile) {
+                RecordingStore.removeMeta(f) // 音频已不在：清孤儿侧车
+                continue
+            }
+            if (runCatching { f.delete() }.getOrDefault(false)) {
+                n++
+                recProbeCache.remove(p)
+                RecordingStore.removeMeta(f)
+            }
+        }
+        messages.tryEmit("已清理 $n 个损坏录音文件")
+        refreshRecordings()
     }
 
     // ============================================================ 音量 / 睡眠定时
@@ -4423,6 +4837,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         cancelVolumeRamp()
         TuneNoise.stop()
         TuneCustomSound.stop()
+        // 录制收尾：先落临时元数据再停止；写线程收尾回调仍会补写最终元数据（recCleared 跳过 UI 更新）后自行摘除监听。
+        // 没有在录制时直接摘除监听，避免单例长期持有已销毁的 ViewModel（服务仍后台播放、进程常驻时造成泄漏）。
+        recCleared = true
+        recTicker?.cancel()
+        recTicker = null
+        if (isRecordingNow()) {
+            stopRecording()
+        } else if (AudioRecorder.hasPendingFinish()) {
+            // 已停止但写线程仍在收尾：保留监听，收尾回调写入最终元数据后会自行摘除
+        } else if (AudioRecorder.onFinished === recListener) {
+            AudioRecorder.onFinished = null
+        }
         // 若恰在换台淡出/睡眠渐隐中途销毁：先把基准音量恢复再释放，避免后台服务一直处于静音/小音量
         sleepUntilMs = 0L
         runCatching { controller?.volume = effectiveBaseVolume() }

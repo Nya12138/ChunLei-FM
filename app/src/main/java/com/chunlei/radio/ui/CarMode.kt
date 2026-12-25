@@ -93,6 +93,7 @@ private val CAR_TABS = listOf(
     "global" to "全球",
     "fav" to "收藏",
     "custom" to "自定义",
+    "recordings" to "录音",
     "manage" to "管理",
 )
 
@@ -134,6 +135,11 @@ fun CarModeRoot(
     var catFilter by rememberSaveable { mutableStateOf("all") }
 
     BackHandler(enabled = tab != "local") { tab = "local" }
+    // 录音功能关闭时：若停在「录音」页则退回首页（侧栏「录音」入口同时隐藏）
+    LaunchedEffect(state.recEnabled) {
+        if (!state.recEnabled && tab == "recordings") tab = "local"
+    }
+    val openRecordings: () -> Unit = { tab = "recordings" }
 
     // 中国页：与手机端相同的筛选口径（排除海外台）
     val allList = remember(state.visible, provFilter, catFilter, query, provNameMap) {
@@ -156,10 +162,10 @@ fun CarModeRoot(
                 AppBackground(theme, Modifier.fillMaxSize()) {
                     Column(Modifier.fillMaxSize()) {
                         Row(Modifier.fillMaxWidth().weight(1f)) {
-                            CarSideNav(theme, tab) {
+                            CarSideNav(theme, tab, {
                                 tab = it
                                 if (it != "all") query = ""
-                            }
+                            }, showRec = state.recEnabled)
                             Box(Modifier.weight(1f).fillMaxHeight()) {
                                 AnimatedContent(
                                     targetState = tab,
@@ -173,6 +179,7 @@ fun CarModeRoot(
                                         "local" -> CarHomePage(
                                             vm, state, theme, groups, recentList, favList, provNameMap,
                                             onOpenEq = onOpenEq, onOpenEpg = onOpenEpg,
+                                            onOpenRecordings = openRecordings,
                                         )
                                         "all" -> CarChinaPage(
                                             vm, state, theme, allList, provNameMap,
@@ -186,11 +193,18 @@ fun CarModeRoot(
                                         }
                                         "fav" -> CarFavPage(vm, state, theme, favList, provNameMap, onMore)
                                         "custom" -> CarCustomPage(vm, state, theme, customList, provNameMap, onAddCustom, onMore)
+                                        "recordings" -> Box(Modifier.fillMaxSize()) {
+                                            RecordingsPage(
+                                                theme = theme, state = state, vm = vm,
+                                                modifier = Modifier.fillMaxSize(), bottomPadding = 10.dp,
+                                            )
+                                        }
                                         else -> CarManagePage(
                                             vm, state, theme, onOpenDead, onBackup, onRestoreBackup,
                                             onResetLib, onLocate, onPickProvince, onBluetooth, onCopyQq,
                                             onOpenEq = onOpenEq, onAddByLink = onAddCustom,
                                             onPickFile = onPickFile, onImportM3u = onImportM3u,
+                                            onOpenRecordings = openRecordings,
                                         )
                                     }
                                 }
@@ -215,7 +229,8 @@ fun CarModeRoot(
 // ============================================================ 导航 / 迷你条
 
 @Composable
-private fun CarSideNav(theme: AppTheme, tab: String, onTab: (String) -> Unit) {
+private fun CarSideNav(theme: AppTheme, tab: String, onTab: (String) -> Unit, showRec: Boolean = true) {
+    val tabs = remember(showRec) { if (showRec) CAR_TABS else CAR_TABS.filter { it.first != "recordings" } }
     Column(
         Modifier.fillMaxHeight().width(112.dp)
             .background(theme.navBg)
@@ -223,7 +238,7 @@ private fun CarSideNav(theme: AppTheme, tab: String, onTab: (String) -> Unit) {
             .padding(top = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        CAR_TABS.forEach { (key, label) ->
+        tabs.forEach { (key, label) ->
             val on = key == tab
             val r = when {
                 theme.isInk -> 10.dp
@@ -325,6 +340,7 @@ private fun CarHomePage(
     provNameMap: Map<String, String>,
     onOpenEq: () -> Unit = {},
     onOpenEpg: (Station) -> Unit = {},
+    onOpenRecordings: () -> Unit = {},
 ) {
     val cur = state.current
     val playing = state.playback == Playback.PLAYING || state.playback == Playback.LOADING
@@ -356,6 +372,14 @@ private fun CarHomePage(
                     Spacer(Modifier.width(6.dp))
                     Text("正在播放", color = if (playing) theme.accent else theme.muted, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
+                    if (state.recEnabled) {
+                        if (state.recActive) {
+                            RecPill(theme, state.recElapsedMs, onClick = onOpenRecordings)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        RecEntryButton(theme, state, onClick = { vm.toggleRecording() }, size = 34.dp)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     FxEntryButton(theme, state, onClick = onOpenEq)
                 }
                 Spacer(Modifier.height(8.dp))
@@ -809,6 +833,7 @@ private fun CarManagePage(
     onAddByLink: () -> Unit = {},
     onPickFile: () -> Unit = {},
     onImportM3u: () -> Unit = {},
+    onOpenRecordings: () -> Unit = {},
 ) {
     // 管理页直接复用手机端页面：内容 / 分组 / 主题样式与手机完全一致
     ManagePage(
@@ -820,6 +845,7 @@ private fun CarManagePage(
         onCopyQq = onCopyQq,
         onBluetooth = onBluetooth,
         onOpenEq = onOpenEq,
+        onOpenRecordings = onOpenRecordings,
         onAddByLink = onAddByLink,
         onPickFile = onPickFile,
         onImportM3u = onImportM3u,

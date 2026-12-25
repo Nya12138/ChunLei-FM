@@ -211,6 +211,8 @@ class PlaybackService : MediaSessionService() {
         RadioBridge.player = null
         TuneNoise.stop()
         TuneCustomSound.stop()
+        // 服务销毁：正在录制则收尾保存（回调会让仍在的 ViewModel 刷新录音列表与状态）
+        AudioRecorder.stop()
         AudioSpectrum.setMainTapSuppressed(false)
         runCatching { nudgePlayer?.dispose() }
         nudgePlayer = null

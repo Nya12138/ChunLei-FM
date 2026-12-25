@@ -489,6 +489,12 @@ class AudioTapProcessor(private val secondary: Boolean = false) : BaseAudioProce
             scratch, remaining, inputAudioFormat.channelCount, inputAudioFormat.sampleRate, inputAudioFormat.encoding,
             secondary,
         )
+        // 录音旁路：只采主播放器的 PCM（音效链之后、写入 AudioTrack 之前），过渡声（secondary）不录
+        if (!secondary) {
+            AudioRecorder.feed(
+                scratch, remaining, inputAudioFormat.channelCount, inputAudioFormat.sampleRate, inputAudioFormat.encoding,
+            )
+        }
         val out = replaceOutputBuffer(remaining)
         out.put(scratch, 0, remaining)
         out.flip()

@@ -4,8 +4,8 @@
 
 ## 下载
 
-- **最新版本**：[v1.26.3 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
-- **直链 APK**：[ChunLei-radio-1.26.3.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.26.3/ChunLei-radio-1.26.3.apk)（约 3.7 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
+- **最新版本**：[v1.27.0 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
+- **直链 APK**：[ChunLei-radio-1.27.0.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.27.0/ChunLei-radio-1.27.0.apk)（约 3.8 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
 - 历史版本与版本说明见 [Releases](https://github.com/Nya12138/ChunLei-FM/releases)，完整变更记录见 [更新日志.md](更新日志.md)
 
 - **国内在线目录**：云听签名网关（32 省并发抓取去重 1228 台，含地市台）+ radio.m3u 699 台首屏保底 + 喜马拉雅直播 516 台；三源 24h 磁盘缓存，过期自动重拉，失败回退缓存不影响收藏台；云听/喜马拉雅台标与节目单随取随显
@@ -18,14 +18,15 @@
 - **应用内版本更新（管理页 → 版本更新 · GitHub Release）**：点击自动检查 `Nya12138/ChunLei-FM` 最新 Release；已最新则提示，发现新版自动下载 APK 到 `filesDir/updates/`（进度条、ZIP 魔数校验、原子改名、≤200MB、复用已下载）并自动打开系统安装器（`FileProvider`，Android 8+ 未授权「安装未知应用」先跳系统设置，按钮变「安装更新」可再点）；仅 `REQUEST_INSTALL_PACKAGES` + FileProvider，无需存储权限
 - **全套软件音效链（参考 QQ 音乐 / 网易云音乐音效页 + RocoPlayer 信号链 / mastering chain 顺序）**：ExoPlayer 解码后 PCM 由单个 `AudioFxProcessor` 统一处理，顺序为 **10 段图形 EQ（31/62/125/250/500/1k/2k/4k/8k/16k Hz ±12dB，RBJ peaking biquad）→ BassBoost（~90Hz low-shelf，轻柔/适中/强劲 +3/+6/+9dB）→ 虚拟环绕声（M/S 展宽 / 环绕增强 + 约 9ms 反相串音 Haas，仅双声道）→ 混响（Schroeder 4 梳状 + 2 全通、高频阻尼、右声道去相关；房间/大厅/现场）→ 响度均衡（**BS.1770 K 加权 LUFS 感知响度 AGC**：**测量点钉在链最前端（输入侧，EQ/Bass/环绕/混响之前）** → 高频搁架 + RLB 高通预滤波测量 → 400ms 滑动窗均方和换算 LUFS（≥50ms 起测）→ 按目标 柔和 -16 / 标准 -15 / 强力 -14 LUFS 求增益，静音门 -41 LUFS；单声道按双声道复制计权 ×2、5.1/7.1 按 BS.1770 声道权重；低于 -70 LUFS 的静音块不计入）→ tanh 软限幅（始终在最后、严格以 ceiling 为上限）**；中间全 float 计算不经过 16-bit 量化，EQ/低音/环绕/混响增益都在限幅之前，不会出现「限幅后再被抬高削波」；全关→开启或任一效果组合变化时带 20ms 干湿交叉淡变（全关直接直通）。原系统 Equalizer 已移除（App 内处理链跨源一致；蓝牙耳机/系统 Dolby 等下游音效仍可能生效）；设置持久化在 `chunlei_eq` / `chunlei_loudness` / `chunlei_fx`（旧 5 段 EQ 自动迁移 10 段），**整库导出/导入与蓝牙同步（全部内容）包含音效设置**，开关/档位/滑杆即时生效。测量点前移后（输入侧），音效（EQ/Bass/环绕/混响）不再影响测得的台间响度，其电平变化直接体现在输出（可能高于目标 LUFS，由末端软限幅 ceiling 兜底；强力档 +12dB 叠加较大 EQ/Bass 正增益会更频繁/持续触发限幅）。**换台淡入淡出**：切台/切源时旧流约 120ms 渐隐（`controller.volume` 斜坡），新流由 `AudioFxProcessor` 在 `onConfigure/onFlush/onReset` 后约 200ms 线性淡入（作用于最终输出，音效全关也生效，覆盖通知/车机等所有换流路径）；关闭调谐沙沙声（旧方案）时手动拖音量/睡眠渐隐让淡出让位；视图层销毁后的纯后台兜底切台（`RadioBridge`）只有新流处理器淡入、无旧流淡出与沙沙声。**切台/缓冲留白的调频沙沙声（可开关，默认开）**：独立 `AudioTrack` 带通白噪+慢起伏+静电爆点（`player/TuneNoise.kt`，约 120ms 淡入/淡出）；点击切台立即「旧台淡出 ∥ 沙沙淡入」交叉，取流/测速/缓冲/自动重试期间持续沙沙，新台真正出声瞬间「沙沙淡出 ∥ 新台淡入」再次交叉；播放中缓冲留白同样填补；暂停/停止/报错不播；音量跟随应用音量；开关在音效弹层「调谐」页签（`chunlei_fx.tune_noise`，并入备份/蓝牙），关闭即回退「旧台淡出→安静等待→新台淡入」；**沙沙声大小可在「调谐」页签用百分比滑杆调节（0–100%，默认 50%；以旧标定 15% 的正常沙沙音量标定为新 50%，新 100% = 旧 30%；实际音量 = 合成基准 × 标定(滑块) × 应用总音量（内滑杆/睡眠渐隐）× 系统媒体音量；`chunlei_fx.tune_noise_volume`，并入备份/蓝牙，旧存值自动换算）；「沙沙起伏感」滑杆 0–100%（默认 50% ≈ 原手感 0.55~1.0 倍起伏；0=平稳、100%≈0.1~1.0 明显起伏；`chunlei_fx.tune_noise_flutter`，并入备份/蓝牙，仅作用默认合成沙沙）；「过渡声音」可点「更换声音」从系统文件选择器选本机音频（`TuneCustomSound` 独立 ExoPlayer 循环 + secondary 频谱旁路 + 约 120ms 淡入/淡出，音量=应用总音量×过渡声大小（原音量 0–100%），每次更换写入唯一文件 `filesDir/tune_custom_sound_<时间戳>_<随机>.<扩展名>`，边读边限 32MB、原子改名、成功后才删旧文件，无法播放的源自动回退默认沙沙；仅本机有效、不随备份/蓝牙传输），「恢复默认」切回合成沙沙**；开启沙沙时切台过渡期间旧台保持静音（手动拖音量/睡眠渐隐只作用于沙沙，不会把旧台拉响；暂停/媒体键/焦点丢失/拔耳机立即结束过渡）；**「播放中断时补沙沙声」开关默认关：只在切台/换源过渡（含取流/测速与切台后的自动重试）播放过渡声，播放中网络中断/缓冲留白保持安静；打开后任何留白都补过渡声**（`chunlei_fx.tune_noise_on_interrupt`，并入备份/蓝牙）；调谐为独立过渡开关（不计入顶部当前音效汇总/「全部关闭」）
 - **首页播放页音效入口（参考 QQ 音乐 / 网易云音乐）**：手机 Hero 的「**音效**」入口为播放控制行内的紧凑圆形图标按钮（自绘三柱均衡图标 + 开启圆点；未开启低对比、开启主题 accent 渐变底+描边），车机首页保留文字胶囊 `FxEntryButton`（自绘图标 +「音效」+ 圆点）；点击打开「音效」弹层：顶部状态条（圆点 + 当前音效汇总 + 轻量「全部关闭」胶囊）+ **分段式药丸 tabs**「均衡 / 低音 / 环绕 / 混响 / 响度 / 调谐」（选中药丸 accent 填充 + 过渡动画），每个分类一张渐变细分卡片——药丸动画开关 + 状态徽标 + 58dp 渐变档位选项卡卡片（选中圆点/高亮描边）+ 细胶囊预设 chips + 10 段滑杆/说明）。“**正在播放的节目条可点击**”（手机 Hero 与车机首页播放页）直接打开节目目录（今日/昨天/明天节目单），仅云听有节目表的电台可点（喜马拉雅 / 全球台 / 自定义台不参与）；管理页「音效 · EQ / 低音 / 环绕 / 混响 / 响度 / 调谐」卡片同步显示各音效与调谐状态
-- **车机模式（横屏大屏）**：屏幕宽 ≥ 600dp 且横屏自动进入；四套主题、六个页面，结构对齐手机端（首页=播放页，底栏整条播放控制，音量按钮弹滑条）
+- **电台录制（底部「录音」页 + 播放页录制按钮）**：播放页底部操作行音量按钮左侧的圆形录制按钮——未录制为圆环+圆点，点一下即把**当前电台正在播出的声音**录成音频，录制中变红色停止方块+呼吸脉冲，Hero 节目条上方/车机首页出现「● 录制中 mm:ss ›」胶囊；**管理 → 电台录制**：**录音功能总开关（默认开启；关闭后底部「录音」页与播放页录制按钮隐藏，已录文件保留）** + **录制格式设置**（编码 **WAV 无损 / M4A（AAC 压缩）**、采样率 **跟随原流 / 44.1 kHz / 48 kHz**（流式 windowed-sinc 多相重采样）、声道 **立体声 / 单声道**（声道转换）、AAC 码率 **96 / 128 / 192 kbps**（仅 M4A），下次录制生效）；**底部导航新增「录音」页**（车机侧栏也有，关闭录音功能时隐藏）：顶部总览（台数/段数/总大小）+ 录制中状态条（实时时长/大小/实际格式 + 停止并保存）；列表**按台名分组**（组头台名 · N 段 · 总时长，可折叠，组内按时间倒序），每条展示**录制信息**（录制时间、格式徽标、时长、大小、`WAV · 16-bit · 44.1 kHz · 立体声` / `M4A · AAC 128kbps · …` 规格）与**录制期间的节目分段**（自动跟踪节目边界切段：`♪ 节目名 · 起止时间`，回放时高亮当前段），支持**页面内回放**（独立 MediaPlayer，不打断电台：播放/暂停、点按/拖动细进度条、当前/总时长、播放条显示当前节目段，离开页面自动停止）、分享（FileProvider，`audio/x-wav` / `audio/mp4`）、删除（行内二次确认，连带删除同名 `.meta.json`）；录制点在「音效链之后、写入 AudioTrack 之前」的 PCM 旁路（录到的就是开了 EQ/低音/环绕/混响/响度/限幅后的声音，不受音量滑块/系统音量/睡眠渐隐影响），独立写线程落盘不阻塞播放（音频线程只内存拷贝+非阻塞入队）；**WAV** 头每 ~1 秒回填长度（异常退出按实际长度恢复）；**M4A** MediaCodec AAC-LC + MediaMuxer（moov 在收尾写入，强杀可能损坏，重要录制建议 WAV）；元数据同名侧车 `台名_时间戳.meta.json`（台名/时间/格式/采样率/声道/码率/节目段，原子写），旧录音无 meta 时按文件名 + WAV 头 / 媒体探测兜底；单段最长 2 小时、开始前 ≥100MB / 录制中 <32MB 空间检查、源格式变化自动结束并保留内容、空录音自动丢弃并提示；**切台 / 停止播放 / 服务销毁 / Activity 销毁（ViewModel onCleared）自动收尾保存**（后台播放继续录制），切台过渡中禁止开始录制；录音存于应用私有目录 `files/recordings/`（无需存储权限，不随应用内备份/蓝牙同步，**系统云备份与换机迁移已通过 backup_rules / data_extraction_rules 排除该目录**；卸载应用清除）；无法播放的半成品/损坏文件会在录音页单独列出并可确认清理
+- **车机模式（横屏大屏）**：屏幕宽 ≥ 600dp 且横屏自动进入；四套主题、七个页面（首页=播放页 / 中国 / 全球 / 收藏 / 自定义 / 录音 / 管理；关闭录音功能时为六个），结构对齐手机端（首页=播放页，底栏整条播放控制，音量按钮弹滑条）
 - **蓝牙同步**：管理 → 蓝牙同步，两台设备通过蓝牙 RFCOMM 直传备份 JSON（收藏 / 隐藏 / 自定义电台 / 主题 / 预设 / 线路等全部设置）
 - **频率可信且可自设**：只展示数据源真实标注的 FM/AM 频点（无频点不显示任何数字）；用户可为任意电台手动设置/清除频点
 - **全球电台**：接入 RoamDial（Radio Browser 快照 + 真实探测 + ICY 曲目）、Radio Browser 多镜像与 GeoNames 离线地理库 —— 4 万+ 可播电台、200+ 国家/地区，支持搜索 / 分类 / 国家筛选 / 随机调台 / 一键加入频道簿
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · MIT License
-- minSdk 24 / targetSdk 35 / versionName 1.26.3（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.27.0（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
@@ -183,13 +184,13 @@ WangLuoDianTai/
 │  ├─ player/NotifyActionReceiver.kt
 │  ├─ vm/RadioViewModel.kt         # 业务逻辑 + 主题切换 + 本地队列 + 播放元数据
 │  └─ ui/
-│     ├─ Glyphs.kt                 # Canvas 手绘图标（导航/播放/操作菜单等 22 个，含地球）
+│     ├─ Glyphs.kt                 # Canvas 手绘图标（导航/播放/操作菜单等 25 个，含地球、REC/STOP/SHARE）
 │     ├─ Components.kt             # 主题背景、卡片、芯片、按钮、输入框、音量条、波形、电台行、提示条
 │     ├─ HeroPlayer.kt             # 四套主题 Hero 播放器（INK/GLASS/SIGNAL/HALO）
-│     ├─ Screens.kt                # 首页/全部/收藏/自定义/管理页、主题选择卡、五套底部导航
+│     ├─ Screens.kt                # 首页/全部/收藏/自定义/录音/管理页、主题选择卡、底部导航（四主题，录音入口可隐藏）
 │     ├─ EpgSheet.kt               # 节目单弹层：云听全天节目 + 喜马拉雅当前节目
 │     ├─ GlobalPage.kt             # 「全球」页：搜索/分类/国家选择/随机调台/加入频道簿
-│     ├─ CarMode.kt                # 车机模式：首页(播放页)/中国/全球/收藏/自定义/管理
+│     ├─ CarMode.kt                # 车机模式：首页(播放页)/中国/全球/收藏/自定义/录音/管理（侧栏录音入口随总开关隐藏）
 │     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
 ├─ app/src/main/java/com/chunlei/radio/
 │  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动；可听时间延迟对齐、过渡声 secondary 旁路、多源可听时间历史环）
@@ -197,6 +198,14 @@ WangLuoDianTai/
 │  ├─ player/LoudnessEq.kt         # 统一音效处理器 AudioFxProcessor（10 段 EQ → BassBoost → 环绕 → 混响 → BS.1770 LUFS 响度 AGC → 软限幅）+ AudioLoudness 设置（-16/-15/-14 LUFS、静音门 -41 LUFS）
 │  ├─ player/TuneNoise.kt          # 切台/缓冲留白的收音机调频沙沙声（独立 AudioTrack，120ms 淡入淡出）+ TuneNoiseSynth.kt 纯 DSP（带通白噪/可调起伏/爆点，可单测）+ TuneCustomSound.kt 自定义过渡声音（独立 ExoPlayer 循环 + secondary 频谱旁路 + 淡入淡出）
 │  ├─ player/LoudnessMeter.kt      # BS.1770 感知响度计（K 加权两级滤波 + 400ms 环形窗、-70 LUFS 静音块绝对门、≥50ms 起测；纯 Kotlin 可单测，配套 LoudnessMeterTest）
+│  ├─ data/RecordingMeta.kt        # 电台录制纯逻辑：RecFormat/RecConfig/RecSegment/RecordingItem、文件名/分组/节目段索引/格式标签、RecordingSegmentTracker 节目段状态机（配套 RecordingMetaTest / RecordingSegmentTrackerTest）
+│  ├─ data/RecordingSettings.kt    # 录音功能设置（chunlei_rec：总开关/格式/采样率/声道/AAC 码率）
+│  ├─ data/RecordingStore.kt       # 录音同名 .meta.json 侧车读写（原子改名）+ WAV 头 / M4A 媒体探测 + 删除
+│  ├─ player/RecordingFormat.kt    # 纯逻辑：WavHeader/WavFile/PcmConvert/PcmChannels/PcmResampler（Blackman 窗 sinc 多相重采样，可单测）
+│  ├─ player/AudioRecorder.kt      # 录制采集与写线程：主旁路 PCM→声道→重采样→WAV/M4A 容器，非阻塞入队、空间/时长/源格式变化收尾（配套 RecordingFormatTest）
+│  ├─ player/M4aWriter.kt          # M4A 封装：MediaCodec AAC-LC + MediaMuxer（EOS→排空→moov 收尾）
+│  ├─ ui/RecordingsPage.kt         # 底部「录音」页：按台名分组、录制信息/节目分段、页面内回放与进度条、分享、删除
+│  ├─ ui/RecControls.kt            # 录制入口按钮 RecEntryButton 与「● 录制中 mm:ss」胶囊 RecPill
 │  ├─ player/AudioFx.kt            # 扩展音效设置：BassBoost / 虚拟环绕声 / 混响 档位与 ReverbConfig + 切台调谐声（tune_noise / 大小 / 起伏感 / 自定义过渡声文件记录，volatile 运行时快照）
 │  ├─ player/AudioFxMath.kt        # 音效纯数学（RBJ biquad/软限幅/BS.1770 K 加权系数与 LUFS 增益/声道权重/5→10 段迁移），配套 JUnit 单测 app/src/test/.../AudioFxMathTest.kt
 │  ├─ ui/Spectrum.kt               # LocalSpectrum + 33ms 轮询
@@ -258,3 +267,4 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 9. 全球电台的节目与流版权归各广播机构；App 只做直连播放，不转存、不转码、不代理。
 10. 蓝牙同步需要两台设备先在系统蓝牙里配对；车机/手机任一未配对时发送会失败并给出提示。
 11. 车机模式在横屏宽屏自动启用，手机横屏也会进入（退回竖屏即恢复手机界面）。
+12. 电台录制：录音存应用私有目录 `files/recordings/`（不随应用内备份/蓝牙同步，系统云备份/换机迁移已排除，卸载应用清除）；WAV 约 10MB/分钟（44.1kHz 立体声；48kHz≈11MB、单声道≈5MB）、M4A（AAC 压缩）约 1MB/分钟；退到后台/锁屏时录音页回放停止；**M4A 的索引（moov）在录制收尾时写入，应用被强杀/崩溃时该文件可能无法播放**（WAV 可恢复），界面已提示重要录制建议用 WAV；节目分段依赖节目表数据（无节目表电台无分段）；录制中改格式设置仅下次录制生效；暂停时不计时、不留静音段；切台自动结束当前录制。

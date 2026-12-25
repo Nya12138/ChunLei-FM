@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.HomeChips
+import com.chunlei.radio.data.RecFormat
+import com.chunlei.radio.data.RecordingMeta
+import com.chunlei.radio.data.RecordingSettings
 import com.chunlei.radio.data.StreamStore
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
@@ -363,6 +366,7 @@ fun HomePage(
     onOpenLines: (Station) -> Unit = {},
     onOpenEq: () -> Unit = {},
     onOpenEpg: (Station) -> Unit = {},
+    onOpenRecordings: () -> Unit = {},
     onOpenFav: () -> Unit = {},
     onOpenRecent: () -> Unit = {},
     onCustomizeChips: () -> Unit = {},
@@ -396,7 +400,7 @@ fun HomePage(
                 HomeHeader(theme, state, vm, onOpenSearch, onLocate)
                 if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
                 Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
-                HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines, onOpenEq = onOpenEq, onOpenEpg = onOpenEpg)
+                HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines, onOpenEq = onOpenEq, onOpenEpg = onOpenEpg, onOpenRecordings = onOpenRecordings)
             }
         }
         if (!theme.isInk) {
@@ -688,6 +692,7 @@ fun ManagePage(
     onBluetooth: () -> Unit = {},
     onToggleIsland: (Boolean) -> Unit = {},
     onOpenEq: () -> Unit = {},
+    onOpenRecordings: () -> Unit = {},
     onAddByLink: () -> Unit = {},
     onPickFile: () -> Unit = {},
     onImportM3u: () -> Unit = {},
@@ -974,6 +979,107 @@ fun ManagePage(
                 )
                 Spacer(Modifier.height(10.dp))
                 ThemedButton(theme, "打开音效设置", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 42.dp, onClick = onOpenEq)
+            }
+        }
+        // 电台录制（总开关 + 录制格式设置 + 我的录音入口）
+        item(key = "rec") {
+            ManageCard(
+                theme, "电台录制",
+                subtitle = when {
+                    !state.recEnabled -> "已关闭"
+                    state.recActive -> "录制中"
+                    else -> "${state.recordings.size} 段"
+                },
+            ) {
+                // 录音功能总开关（默认开启）：关闭后底部「录音」页与播放页录制按钮隐藏，已录制文件保留
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("录音功能", color = theme.ink, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (state.recEnabled) "开启中：底部显示「录音」页，播放页显示录制按钮"
+                            else "已关闭：底部「录音」页与播放页录制按钮隐藏（已录制的文件仍保留）",
+                            color = theme.muted, fontSize = 11.sp, lineHeight = 16.sp,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    ThemedChip(theme, "关闭", !state.recEnabled, { vm.setRecEnabled(false) })
+                    Spacer(Modifier.width(6.dp))
+                    ThemedChip(theme, "开启", state.recEnabled, { vm.setRecEnabled(true) })
+                }
+                if (state.recEnabled) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("录制格式（下次录制生效）", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThemedChip(theme, RecordingMeta.formatLabel(RecFormat.WAV), state.recFormat == RecFormat.WAV, { vm.setRecFormat(RecFormat.WAV) })
+                        ThemedChip(theme, RecordingMeta.formatLabel(RecFormat.M4A), state.recFormat == RecFormat.M4A, { vm.setRecFormat(RecFormat.M4A) })
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Text("采样率", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThemedChip(theme, "跟随原流", state.recSampleRate == RecordingSettings.SAMPLE_FOLLOW, { vm.setRecSampleRate(RecordingSettings.SAMPLE_FOLLOW) })
+                        ThemedChip(theme, "44.1 kHz", state.recSampleRate == 44100, { vm.setRecSampleRate(44100) })
+                        ThemedChip(theme, "48 kHz", state.recSampleRate == 48000, { vm.setRecSampleRate(48000) })
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Text("声道", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ThemedChip(theme, "立体声", state.recChannels == 2, { vm.setRecChannels(2) })
+                        ThemedChip(theme, "单声道", state.recChannels == 1, { vm.setRecChannels(1) })
+                    }
+                    if (state.recFormat == RecFormat.M4A) {
+                        Spacer(Modifier.height(9.dp))
+                        Text("AAC 码率（仅 M4A）", color = theme.ink, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(5.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            RecordingSettings.BITRATE_OPTIONS.forEach { kbps ->
+                                ThemedChip(theme, "$kbps kbps", state.recAacBitrate == kbps, { vm.setRecAacBitrate(kbps) })
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    val recLine = when {
+                        state.recActive -> "正在录制：${state.recTitle} · ${RecordingMeta.formatDuration(state.recElapsedMs)} · ${RecordingMeta.formatSize(state.recSizeBytes)}"
+                        state.recordings.isEmpty() -> "还没有录音：播放电台时点播放页的录制按钮（圆点图标）即可开始。"
+                        else -> "已录 ${state.recordings.size} 段 · 共 ${RecordingMeta.formatSize(state.recordings.sumOf { it.sizeBytes })} · 最新：${state.recordings.first().stationName}"
+                    }
+                    val fmtNow = buildString {
+                        append(RecordingMeta.qualityText(
+                            state.recFormat, state.recSampleRate, state.recChannels,
+                            if (state.recFormat == RecFormat.M4A) state.recAacBitrate else 0,
+                        ))
+                        if (state.recSampleRate == 0) append(" · 采样率跟随原流")
+                    }
+                    val activeNow = if (state.recActive) buildString {
+                        val af = state.recActiveFormat.ifBlank { state.recFormat }
+                        val ach = state.recActiveChannels.takeIf { it > 0 } ?: state.recChannels
+                        val abr = if (af == RecFormat.M4A) state.recActiveBitrate.takeIf { it > 0 } ?: state.recAacBitrate else 0
+                        append(RecordingMeta.qualityText(af, state.recActiveSampleRate, ach, abr))
+                        if (state.recActiveFormat.isNotBlank() && state.recActiveSampleRate == 0) append(" · 采样率跟随原流")
+                    } else ""
+                    Text(
+                        buildString {
+                            append(recLine)
+                            append("\n当前设置（下次录制生效）：").append(fmtNow)
+                            if (activeNow.isNotEmpty()) append("\n本次录制：").append(activeNow)
+                        },
+                        color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    ThemedButton(
+                        theme, if (state.recActive) "查看我的录音（录制中…）" else "打开我的录音",
+                        Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 42.dp, onClick = onOpenRecordings,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "录音保存在本机（不随应用内备份 / 蓝牙同步；系统云备份已排除该目录）；" +
+                        "WAV 无损（44.1kHz 立体声约 10MB/分钟，48kHz 约 11MB、单声道约 5MB），M4A 压缩（约 1MB/分钟）。" +
+                        "M4A 在应用被强杀时可能无法完整收尾，重要录制建议用 WAV。",
+                    color = theme.muted, fontSize = 10.5.sp, lineHeight = 15.sp,
+                )
             }
         }
         // 自定义电台：添加入口（链接 / 选取文件 / 粘贴文本）
@@ -1286,6 +1392,7 @@ private val NAV_ITEMS = listOf(
     NavItem("global", "全球", GlyphKind.GLOBE),
     NavItem("fav", "收藏", GlyphKind.HEART),
     NavItem("custom", "自定义", GlyphKind.PLUS),
+    NavItem("recordings", "录音", GlyphKind.REC),
     NavItem("manage", "管理", GlyphKind.SLIDERS),
 )
 
@@ -1296,7 +1403,9 @@ fun BottomNav(
     onTab: (String) -> Unit,
     badges: Map<String, Int>,
     modifier: Modifier = Modifier,
+    showRec: Boolean = true,
 ) {
+    val items = remember(showRec) { if (showRec) NAV_ITEMS else NAV_ITEMS.filter { it.key != "recordings" } }
     val noIndication = remember { MutableInteractionSource() }
     when (theme.id) {
         ThemeId.INK -> Row(
@@ -1305,7 +1414,7 @@ fun BottomNav(
                 .padding(top = 9.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NAV_ITEMS.forEach { item ->
+            items.forEach { item ->
                 val active = item.key == tab
                 val badge = badges[item.key] ?: 0
                 Column(
@@ -1331,24 +1440,31 @@ fun BottomNav(
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NAV_ITEMS.forEach { item ->
+            items.forEach { item ->
                 val active = item.key == tab
                 val badge = badges[item.key] ?: 0
                 val shape = RoundedCornerShape(19.dp)
-                Row(
+                Box(
                     Modifier.weight(1f).padding(horizontal = 2.dp).height(46.dp)
                         .then(if (active) Modifier.background(Brush.horizontalGradient(listOf(Color(0xFF8E7BFF), Color(0xFFFF6B9A))), shape) else Modifier)
                         .clickable(interactionSource = noIndication, indication = null) { onTab(item.key) },
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box {
-                        Glyph(item.glyph, if (active) Color.White else theme.navInk, size = 19.dp, filled = active && item.glyph == GlyphKind.HEART, strokeWidth = 1.8.dp)
-                        if (badge > 0 && !active) Box(Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp).size(6.dp).clip(CircleShape).background(theme.accent2))
-                    }
                     if (active) {
-                        Spacer(Modifier.width(4.dp))
-                        Text(item.label, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        // 7 个入口时横排图标+文字会挤压：选中项改为「图标在上、文字在下」的竖排胶囊
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            Glyph(item.glyph, Color.White, size = 18.dp, filled = item.glyph == GlyphKind.HEART, strokeWidth = 1.8.dp)
+                            Spacer(Modifier.height(1.dp))
+                            Text(item.label, color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    } else {
+                        Box {
+                            Glyph(item.glyph, theme.navInk, size = 19.dp, filled = false, strokeWidth = 1.8.dp)
+                            if (badge > 0) Box(Modifier.align(Alignment.TopEnd).offset(x = 5.dp, y = (-2).dp).size(6.dp).clip(CircleShape).background(theme.accent2))
+                        }
                     }
                 }
             }
@@ -1359,7 +1475,7 @@ fun BottomNav(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NAV_ITEMS.forEach { item ->
+            items.forEach { item ->
                 val active = item.key == tab
                 val shape = RoundedCornerShape(10.dp)
                 Column(
@@ -1385,7 +1501,7 @@ fun BottomNav(
             modifier.fillMaxWidth().background(theme.navBg).padding(top = 8.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            NAV_ITEMS.forEach { item ->
+            items.forEach { item ->
                 val active = item.key == tab
                 val badge = badges[item.key] ?: 0
                 Column(

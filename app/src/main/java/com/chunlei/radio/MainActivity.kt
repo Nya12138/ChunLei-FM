@@ -92,6 +92,7 @@ import com.chunlei.radio.ui.LocalSpectrum
 import com.chunlei.radio.ui.M3uImportSheet
 import com.chunlei.radio.ui.ManagePage
 import com.chunlei.radio.ui.PresetSheet
+import com.chunlei.radio.ui.RecordingsPage
 import com.chunlei.radio.ui.rememberLiveSpectrum
 import com.chunlei.radio.ui.hardShadowLayer
 import com.chunlei.radio.vm.Playback
@@ -196,7 +197,11 @@ fun AppRoot(vm: RadioViewModel) {
     // ---------------- 界面状态
     // 上次界面位置（关闭重开恢复）：标签 / 首页快捷芯片 / 本地页与卡片行滚动位置
     val savedUi = remember { vm.savedUi() }
-    var tab by rememberSaveable { mutableStateOf(savedUi.tab) }
+    var tab by rememberSaveable {
+        val restored = savedUi.tab
+        // 录音功能已关闭时不恢复到隐藏的「录音」页（避免首帧闪现后又被 LaunchedEffect 退回）
+        mutableStateOf(if (restored == "recordings" && !state.recEnabled) "local" else restored)
+    }
     var homeChip by rememberSaveable { mutableStateOf(savedUi.chip) }
     var provFilter by rememberSaveable { mutableStateOf("all") }
     var cityFilter by rememberSaveable { mutableStateOf("") }
@@ -362,6 +367,11 @@ fun AppRoot(vm: RadioViewModel) {
         } else tab = "local"
     }
 
+    // 录音功能关闭时：若当前正停在「录音」页则退回首页（底部「录音」入口同时隐藏）
+    LaunchedEffect(state.recEnabled) {
+        if (!state.recEnabled && tab == "recordings") tab = "local"
+    }
+
     // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
     val cfg = LocalConfiguration.current
     val isCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
@@ -409,6 +419,7 @@ fun AppRoot(vm: RadioViewModel) {
                             onOpenLines = { sheet = Sheet.Lines(it) },
                             onOpenEq = { sheet = Sheet.Eq },
                             onOpenEpg = { st -> vm.clearRowMenuHint(); sheet = Sheet.Epg(st) },
+                            onOpenRecordings = { tab = "recordings" },
                             onLocate = onLocate,
                             onPickProvince = { prov -> vm.setGeoManual(prov) },
                             onOpenAll = { tab = "all" },
@@ -443,6 +454,9 @@ fun AppRoot(vm: RadioViewModel) {
                             theme = theme, state = state, vm = vm, list = customList,
                             onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
                         )
+                        "recordings" -> RecordingsPage(
+                            theme = theme, state = state, vm = vm, modifier = Modifier.fillMaxSize(),
+                        )
                         else -> ManagePage(
                             theme = theme, state = state, vm = vm,
                             onOpenDead = { sheet = Sheet.Dead },
@@ -452,6 +466,7 @@ fun AppRoot(vm: RadioViewModel) {
                             onBluetooth = { sheet = Sheet.Bluetooth },
                             onToggleIsland = { vm.setIsland(it) },
                             onOpenEq = { sheet = Sheet.Eq },
+                            onOpenRecordings = { tab = "recordings" },
                             onAddByLink = { sheet = Sheet.Editor(null) },
                             onPickFile = {
                                 runCatching { filePickLauncher.launch(arrayOf("*/*")) }
@@ -471,7 +486,7 @@ fun AppRoot(vm: RadioViewModel) {
                     Modifier.fillMaxWidth().navigationBarsPadding()
                         .padding(bottom = if (theme.isGlass) 10.dp else 0.dp, top = if (theme.isGlass) 6.dp else 0.dp),
                 ) {
-                    BottomNav(theme, tab, { tab = it }, navBadges, Modifier.fillMaxWidth())
+                    BottomNav(theme, tab, { tab = it }, navBadges, Modifier.fillMaxWidth(), showRec = state.recEnabled)
                 }
             }
         }

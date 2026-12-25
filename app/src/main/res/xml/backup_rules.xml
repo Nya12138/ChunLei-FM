@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 系统 Auto Backup（Android 11 及以下）：录音与下载的更新包均为本机文件，不纳入系统备份（保持「不随备份」承诺，且避免录音挤爆 25MB 备份配额） -->
+<full-backup-content>
+    <exclude domain="file" path="recordings" />
+    <exclude domain="file" path="updates" />
+</full-backup-content>
