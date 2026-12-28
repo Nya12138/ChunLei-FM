@@ -293,6 +293,21 @@ class TvApiTest {
         assertEquals("102132435465768798a9bacbdcedfe0f", explicit.guid)
     }
 
+    @Test fun streamUrlHasQuerySeparatorAndEncodedParams() {
+        // 回归：bkliveinfo 请求 URL 必须在域名斜杠后紧跟 '?'（漏掉会被上游当成路径返回 iretcode=21「无效命令字(21)」）
+        val ch = TvApi.TvChannel(pid = "600001859", cnlid = "2024078201", name = "CCTV1", logo = "", group = "yangshi")
+        val ck = TvCrypto.CKey("--01TESTKEY", guid = "102132435465768798a9bacbdcedfe0f", ts = 1798444800L, flowId = "FLOW_4330403")
+        val url = TvApi.buildStreamUrl(ch, "fhd", ck)
+        assertTrue(url.startsWith("https://bkliveinfo.ysp.cctv.cn/?atime=120&livepid=600001859&cnlid=2024078201&"))
+        assertEquals(1, url.count { it == '?' })
+        assertTrue(url.contains("&cmd=2&defn=fhd&"))
+        assertTrue(url.contains("&spvcode=SCgzMDoxMDgwLDYwOjEwODB8MzA6MTA4MCw2MDoxMDgwKQ%3D%3D&"))
+        assertTrue(url.contains("&cKey=--01TESTKEY&guid=102132435465768798a9bacbdcedfe0f&fntick=1798444800&"))
+        assertTrue(url.endsWith("&playbacktime=0"))
+        // shd 画质参数
+        assertTrue(TvApi.buildStreamUrl(ch, "shd", ck).contains("&defn=shd&"))
+    }
+
     @Test fun streamResponseCollectsAndSortsUrls() {
         val json = """{"iretcode":0,"playurl":"https://other.example/live.m3u8","backurl_list":[
             "https://live.gd.example/x.m3u8",

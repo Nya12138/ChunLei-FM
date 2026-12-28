@@ -43,7 +43,7 @@ object TvApi {
     private const val NAV_URL = "https://capi.yangshipin.cn/api/oms/pc/navigation/home_top_nav"
     private const val PAGE_URL = "https://capi.yangshipin.cn/api/oms/pc/page/"
     private const val EPG_URL = "https://capi.yangshipin.cn/api/yspepg/program/"
-    private const val BK_URL = "https://bkliveinfo.ysp.cctv.cn/"
+    private const val BK_URL = "https://bkliveinfo.ysp.cctv.cn/?"
     private const val REFERER = "https://www.yangshipin.cn/"
 
     private const val CATALOG_TTL = 24L * 3600 * 1000
@@ -395,6 +395,16 @@ object TvApi {
 
     private fun fetchStreams(channel: TvChannel, defn: String): List<String> {
         val ck = TvCrypto.buildCKey(channel.cnlid, rng)
+        val raw = httpGet(buildStreamUrl(channel, defn, ck), mapOf("User-Agent" to "qqlive", "Accept" to "application/json"))
+        return parseStreamResponse(String(raw, Charsets.UTF_8))
+    }
+
+    /** 完整取流 URL（内置 `?` 分隔：bkliveinfo 只认 query 里的 cmd 命令字，漏 `?` 会被返回「无效命令字(21)」） */
+    internal fun buildStreamUrl(channel: TvChannel, defn: String, ck: TvCrypto.CKey): String =
+        BK_URL + buildStreamQuery(channel, defn, ck)
+
+    /** 组装 bkliveinfo 请求参数（纯函数：便于单测固定 cKey 后的 query 与线上抓包对齐） */
+    internal fun buildStreamQuery(channel: TvChannel, defn: String, ck: TvCrypto.CKey): String {
         val q = LinkedHashMap<String, String>()
         q["atime"] = "120"
         q["livepid"] = channel.pid
@@ -436,9 +446,7 @@ object TvApi {
         q["fntick"] = ck.ts.toString()
         q["flowid"] = ck.flowId
         q["playbacktime"] = "0"
-        val query = q.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
-        val raw = httpGet(BK_URL + query, mapOf("User-Agent" to "qqlive", "Accept" to "application/json"))
-        return parseStreamResponse(String(raw, Charsets.UTF_8))
+        return q.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }
     }
 
     /** 解析 bkliveinfo 响应（纯逻辑，可单测）：错误码/无地址抛 TvException；线路排序 bklive- > .cctv. > 其他 */
