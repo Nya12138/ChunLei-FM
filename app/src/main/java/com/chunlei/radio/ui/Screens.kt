@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.sp
 import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.HomeChips
 import com.chunlei.radio.data.RecFormat
+import com.chunlei.radio.data.RecycleBin
 import com.chunlei.radio.data.RecordingMeta
 import com.chunlei.radio.data.RecordingSettings
 import com.chunlei.radio.data.StreamStore
@@ -133,9 +134,12 @@ fun StationListItem(
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
     onPlay: ((Station) -> Unit)? = null,
+    batch: BatchState? = null,
+    candidateIds: List<String> = emptyList(),
 ) {
     val outer = if (theme.isInk) modifier.padding(horizontal = 6.dp) else modifier.padding(horizontal = 16.dp, vertical = 3.dp)
     LaunchedEffect(st.id, ProgramClock.today) { vm.ensureStationProgram(st) }
+    val selecting = batch?.let { it.active && it.kind == BatchKind.NORMAL } == true
     StationRowThemed(
         theme = theme, st = st, index = index,
         playing = isCurrentRow(state, st), fav = st.id in state.favs,
@@ -146,6 +150,10 @@ fun StationListItem(
         modifier = outer,
         tags = tagsOf(st, state),
         program = programLineOf(state, st, pausedPrefix = true),
+        selectionMode = selecting,
+        selected = selecting && st.id in (batch?.selected ?: emptySet()),
+        onToggleSelect = { batch?.toggle(st.id) },
+        onLongPress = if (batch != null && !selecting) ({ batch.start(BatchKind.NORMAL, st.id, candidateIds) }) else null,
     )
 }
 
@@ -184,6 +192,7 @@ private fun LazyListScope.stationItems(
     onMore: (Station) -> Unit,
     onPlay: ((Station) -> Unit)? = null,
     queueList: List<Station>? = null,
+    batch: BatchState? = null,
 ) {
     // 点击行：播放队列 = 当前页面列表（像音乐软件：点哪个列表里的台，上下台就在那个列表内循环）
     // queueList：显示分页时（如中国页只显示前 120 台）队列仍取完整筛选结果
@@ -191,15 +200,17 @@ private fun LazyListScope.stationItems(
     val play: (Station) -> Unit = onPlay ?: { st -> vm.play(st, ql) }
     // 「更多」菜单：记下该行所在列表，菜单里「立即播放」据此确定播放队列
     val more: (Station) -> Unit = { st -> vm.noteRowMenuList(st, ql); onMore(st) }
+    // 批量多选的全选候选 = 当前实际展示的列表（分页时只含已加载条数）
+    val candIds = list.map { it.id }
     if (theme.isGlass || theme.isHalo) {
         val chunks = list.chunked(12)
         itemsIndexed(chunks, key = { ci, chunk -> "c-" + (chunk.firstOrNull()?.id ?: ci) }) { ci, chunk ->
             ListCard(theme, Modifier.padding(horizontal = 16.dp, vertical = 3.dp)) {
-                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, more, onPlay = play) }
+                chunk.forEachIndexed { i, st -> StationListItem(theme, state, vm, st, ci * 12 + i, more, onPlay = play, batch = batch, candidateIds = candIds) }
             }
         }
     } else {
-        itemsIndexed(list, key = { _, st -> st.id }) { i, st -> StationListItem(theme, state, vm, st, i, more, onPlay = play) }
+        itemsIndexed(list, key = { _, st -> st.id }) { i, st -> StationListItem(theme, state, vm, st, i, more, onPlay = play, batch = batch, candidateIds = candIds) }
     }
 }
 
@@ -354,6 +365,7 @@ fun HomePage(
     theme: AppTheme,
     state: UiState,
     vm: RadioViewModel,
+    batch: BatchState,
     groups: LocalGroups,
     chip: String,
     onChip: (String) -> Unit,
@@ -376,11 +388,12 @@ fun HomePage(
 ) {
     // 首页主列表：本市 + 本省（不含央广）。央广、收藏、历史由芯片切换
     val full = remember(groups.city, groups.province) { groups.city + groups.province }
-    val favList = remember(state.favs, state.all) {
-        state.favs.mapNotNull { id -> state.all.firstOrNull { it.id == id } }
+    // 首页「收藏/历史」芯片：只取当前可见电台（隐藏/回收站内的电台不应继续出现在首页芯片列表）
+    val favList = remember(state.favs, state.visible) {
+        state.favs.mapNotNull { id -> state.visible.firstOrNull { it.id == id } }
     }
-    val recentList = remember(state.recent, state.all) {
-        state.recent.mapNotNull { id -> state.all.firstOrNull { it.id == id } }
+    val recentList = remember(state.recent, state.visible) {
+        state.recent.mapNotNull { id -> state.visible.firstOrNull { it.id == id } }
     }
     val filtered = remember(full, chip, favList, recentList, state.all) {
         when {
@@ -394,57 +407,70 @@ fun HomePage(
         }
     }
     // 上一个/下一个电台：按「点播所在列表」的播放队列切换（见 VM stepStation），此处不再随页面变化改队列
-    LazyColumn(state = listState, modifier = modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp)) {
-        item(key = "head") {
-            Column(Modifier.padding(horizontal = 16.dp)) {
-                HomeHeader(theme, state, vm, onOpenSearch, onLocate)
-                if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
-                Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
-                HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines, onOpenEq = onOpenEq, onOpenEpg = onOpenEpg, onOpenRecordings = onOpenRecordings)
+    val batchActive = batch.active && batch.kind == BatchKind.NORMAL
+    val filteredIds = remember(filtered) { filtered.map { it.id } }
+    LaunchedEffect(batchActive, filteredIds) { if (batchActive) batch.updateCandidates(filteredIds) }
+    LazyColumn(
+        state = listState, modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = if (batchActive) 58.dp else 4.dp,
+            bottom = 118.dp + if (batchActive) 72.dp else 0.dp,
+        ),
+    ) {
+        if (!batchActive) {
+            item(key = "head") {
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    HomeHeader(theme, state, vm, onOpenSearch, onLocate)
+                    if (theme.isSignal) SignalMarquee(theme, state, vm, groups)
+                    Spacer(Modifier.height(if (theme.isSignal) 12.dp else 6.dp))
+                    HeroPlayer(theme, state, vm, { st -> vm.clearRowMenuHint(); onMore(st) }, onEditFreq, onOpenLines = onOpenLines, onOpenEq = onOpenEq, onOpenEpg = onOpenEpg, onOpenRecordings = onOpenRecordings)
+                }
             }
-        }
-        if (!theme.isInk) {
-            item(key = "search") {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                    SearchPill(theme, "搜索国内电台、频率或城市", "${state.all.size} 台", onClick = onOpenSearch)
+            if (!theme.isInk) {
+                item(key = "search") {
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        SearchPill(theme, "搜索国内电台、频率或城市", "${state.all.size} 台", onClick = onOpenSearch)
+                    }
+                }
+            }
+            item(key = "chips") {
+                ChipScroller {
+                    ThemedChip(theme, "全部本地", chip == "all", { onChip("all") })
+                    // 首页显示哪些集合芯片（用户可自定义；芯片条末尾「＋」可改）
+                    state.homeChips.forEach { key ->
+                        ThemedChip(theme, HomeChips.label(key), chip == key, { onChip(key) })
+                    }
+                    ThemedChip(theme, "＋", false, { onCustomizeChips() })
+                }
+            }
+            item(key = "sec") {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    val secTitle = when {
+                        chip == "prov" -> "本省电台"
+                        chip == "cn" -> "央广电台"
+                        chip == "fav" -> "我收藏的电台"
+                        chip == "recent" -> "播放历史"
+                        chip.startsWith("cat:") -> HomeChips.label(chip) + "电台"
+                        else -> "本地电台"
+                    }
+                    SectionHeader(
+                        theme, secTitle,
+                        sub = if (chip == "fav" || chip == "recent") "${filtered.size} 台"
+                        else if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}"
+                        else "${filtered.size} 台",
+                        action = "全部 →", onAction = onOpenAll,
+                        action2 = if (filtered.isNotEmpty()) "批量管理" else null,
+                        onAction2 = { batch.start(BatchKind.NORMAL, null, filteredIds) },
+                    )
+                }
+            }
+            if (groups.hasGeo && filtered.isNotEmpty()) {
+                item(key = "cards") {
+                    StationCardsRow(theme, state, vm, filtered, cardsState)
                 }
             }
         }
-        item(key = "chips") {
-            ChipScroller {
-                ThemedChip(theme, "全部本地", chip == "all", { onChip("all") })
-                // 用户自定义要显示哪些集合芯片（芯片条末尾「＋」可改）
-                state.homeChips.forEach { key ->
-                    ThemedChip(theme, HomeChips.label(key), chip == key, { onChip(key) })
-                }
-                ThemedChip(theme, "＋", false, { onCustomizeChips() })
-            }
-        }
-        item(key = "sec") {
-            Box(Modifier.padding(horizontal = 16.dp)) {
-                val secTitle = when {
-                    chip == "prov" -> "本省电台"
-                    chip == "cn" -> "央广电台"
-                    chip == "fav" -> "我收藏的电台"
-                    chip == "recent" -> "播放历史"
-                    chip.startsWith("cat:") -> HomeChips.label(chip) + "电台"
-                    else -> "本地电台"
-                }
-                SectionHeader(
-                    theme, secTitle,
-                    sub = if (chip == "fav" || chip == "recent") "${filtered.size} 台"
-                    else if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}"
-                    else "${filtered.size} 台",
-                    action = "全部 →", onAction = onOpenAll,
-                )
-            }
-        }
-        if (groups.hasGeo && filtered.isNotEmpty()) {
-            item(key = "cards") {
-                StationCardsRow(theme, state, vm, filtered, cardsState)
-            }
-        }
-        if (!groups.hasGeo) {
+        if (!batchActive && !groups.hasGeo) {
             item(key = "cta") {
                 Column(Modifier.padding(horizontal = 16.dp)) {
                     EmptyHintCard(
@@ -468,7 +494,8 @@ fun HomePage(
                     }
                 }
             }
-        } else if (filtered.isEmpty()) {
+        }
+        if (!batchActive && groups.hasGeo && filtered.isEmpty()) {
             item(key = "empty") {
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     when (chip) {
@@ -478,11 +505,12 @@ fun HomePage(
                     }
                 }
             }
-        } else {
+        }
+        if (filtered.isNotEmpty()) {
             stationItems(theme, state, vm, filtered, onMore, onPlay = { st ->
                 // 首页点击：直接播放当前电台（不再跳到收藏 / 历史页）；播放队列 = 当前首页芯片的列表
                 vm.play(st, filtered)
-            })
+            }, batch = batch)
         }
     }
 }
@@ -496,6 +524,7 @@ fun AllPage(
     theme: AppTheme,
     state: UiState,
     vm: RadioViewModel,
+    batch: BatchState,
     list: List<Station>,
     provFilter: String,
     onProvFilter: (String) -> Unit,
@@ -516,68 +545,81 @@ fun AllPage(
     }
     // 流式加载：滑到距底 8 项时自动加载下一批（虚拟化由 LazyColumn 保证）
     val allListState = rememberLazyListState()
-    LaunchedEffect(allListState, hasMore, list.size) {
+    LaunchedEffect(allListState, hasMore, list.size, batch.active) {
         snapshotFlow {
             val info = allListState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             info.totalItemsCount > 0 && last >= info.totalItemsCount - 8
         }.collect { nearEnd ->
-            if (nearEnd && hasMore) onShowMore()
+            // 批量多选期间冻结分页加载，避免可全选/已选集合随滚动不停变化
+            if (!batch.active && nearEnd && hasMore) onShowMore()
         }
     }
+    val batchActive = batch.active && batch.kind == BatchKind.NORMAL
+    val listIds = remember(list) { list.map { it.id } }
+    LaunchedEffect(batchActive, listIds) { if (batchActive) batch.updateCandidates(listIds) }
     LazyColumn(
         state = allListState,
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(top = 4.dp, bottom = 118.dp),
+        contentPadding = PaddingValues(
+            top = if (batchActive) 58.dp else 4.dp,
+            bottom = 118.dp + if (batchActive) 72.dp else 0.dp,
+        ),
     ) {
-        item(key = "search") {
-            Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                ThemedField(theme, query, onQuery, Modifier.fillMaxWidth(), placeholder = "搜索电台名称 / 频率 / 城市", singleLine = true)
-            }
-        }
-        item(key = "prov") {
-            ChipScroller {
-                ThemedChip(theme, "全部", provFilter == "all", { onProvFilter("all") })
-                ThemedChip(theme, "央广", provFilter == "cn", { onProvFilter("cn") })
-                ThemedChip(theme, "其他", provFilter == "other", { onProvFilter("other") })
-                state.provs.filter { it.id != "cn" && it.id != "other" }.forEach { p ->
-                    ThemedChip(theme, p.name, provFilter == p.id, { onProvFilter(p.id) })
+        if (!batchActive) {
+            item(key = "search") {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                    ThemedField(theme, query, onQuery, Modifier.fillMaxWidth(), placeholder = "搜索电台名称 / 频率 / 城市", singleLine = true)
                 }
             }
-        }
-        if (cities.isNotEmpty() && provFilter != "cn" && provFilter != "other") {
-            item(key = "city") {
-                Box(Modifier.padding(top = 8.dp)) {
-                    ChipScroller {
-                        ThemedChip(theme, "全省", cityFilter.isEmpty(), { onCityFilter("") })
-                        cities.forEach { c ->
-                            ThemedChip(theme, c.name, cityFilter == c.name, { onCityFilter(if (cityFilter == c.name) "" else c.name) })
+            item(key = "prov") {
+                ChipScroller {
+                    ThemedChip(theme, "全部", provFilter == "all", { onProvFilter("all") })
+                    ThemedChip(theme, "央广", provFilter == "cn", { onProvFilter("cn") })
+                    ThemedChip(theme, "其他", provFilter == "other", { onProvFilter("other") })
+                    state.provs.filter { it.id != "cn" && it.id != "other" }.forEach { p ->
+                        ThemedChip(theme, p.name, provFilter == p.id, { onProvFilter(p.id) })
+                    }
+                }
+            }
+            if (cities.isNotEmpty() && provFilter != "cn" && provFilter != "other") {
+                item(key = "city") {
+                    Box(Modifier.padding(top = 8.dp)) {
+                        ChipScroller {
+                            ThemedChip(theme, "全省", cityFilter.isEmpty(), { onCityFilter("") })
+                            cities.forEach { c ->
+                                ThemedChip(theme, c.name, cityFilter == c.name, { onCityFilter(if (cityFilter == c.name) "" else c.name) })
+                            }
                         }
                     }
                 }
             }
-        }
-        item(key = "cat") {
-            Box(Modifier.padding(top = 8.dp)) {
-                ChipScroller {
-                    ThemedChip(theme, "全部分类", catFilter == "all", { onCatFilter("all") })
-                    Cats.formOptions.forEach { (code, label) ->
-                        ThemedChip(theme, label, catFilter == code, { onCatFilter(code) })
+            item(key = "cat") {
+                Box(Modifier.padding(top = 8.dp)) {
+                    ChipScroller {
+                        ThemedChip(theme, "全部分类", catFilter == "all", { onCatFilter("all") })
+                        Cats.formOptions.forEach { (code, label) ->
+                            ThemedChip(theme, label, catFilter == code, { onCatFilter(code) })
+                        }
                     }
                 }
             }
-        }
-        item(key = "sec") {
-            Box(Modifier.padding(horizontal = 16.dp)) {
-                SectionHeader(theme, if (query.isBlank()) "全部电台" else "搜索结果", sub = "${list.size}")
+            item(key = "sec") {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    SectionHeader(
+                        theme, if (query.isBlank()) "全部电台" else "搜索结果", sub = "${list.size}",
+                        action = if (list.isNotEmpty()) "批量管理" else null,
+                        onAction = if (list.isNotEmpty()) ({ batch.start(BatchKind.NORMAL, null, listIds) }) else null,
+                    )
+                }
             }
         }
         if (list.isEmpty()) {
-            item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "没有找到电台", "换个关键词或筛选条件试试。") } }
+            if (!batchActive) item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "没有找到电台", "换个关键词或筛选条件试试。") } }
         } else {
-            stationItems(theme, state, vm, list, onMore, queueList = queueList)
+            stationItems(theme, state, vm, list, onMore, queueList = queueList, batch = batch)
         }
-        if (hasMore) {
+        if (!batchActive && hasMore) {
             // 骨架屏：滑动到这里时下一批已在加载，占位行避免白屏跳动
             items(3) { StationRowSkeleton(theme) }
             item(key = "more") {
@@ -598,17 +640,37 @@ fun FavPage(
     theme: AppTheme,
     state: UiState,
     vm: RadioViewModel,
+    batch: BatchState,
     recent: List<Station>,
     favs: List<Station>,
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 6.dp, bottom = 118.dp)) {
-        item(key = "h_fav") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的收藏", sub = "${favs.size}") } }
+    val batchActive = batch.active && batch.kind == BatchKind.NORMAL
+    val favIds = remember(favs) { favs.map { it.id } }
+    LaunchedEffect(batchActive, favIds) { if (batchActive) batch.updateCandidates(favIds) }
+    LazyColumn(
+        modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = if (batchActive) 58.dp else 6.dp,
+            bottom = 118.dp + if (batchActive) 72.dp else 0.dp,
+        ),
+    ) {
+        if (!batchActive) {
+            item(key = "h_fav") {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    SectionHeader(
+                        theme, "我的收藏", sub = "${favs.size}",
+                        action = if (favs.isNotEmpty()) "批量管理" else null,
+                        onAction = if (favs.isNotEmpty()) ({ batch.start(BatchKind.NORMAL, null, favIds) }) else null,
+                    )
+                }
+            }
+        }
         if (favs.isEmpty()) {
             item(key = "empty") { Box(Modifier.padding(horizontal = 16.dp)) { EmptyHintCard(theme, "还没有收藏", "在电台行里点 ♥，或在播放器上点收藏。") } }
         } else {
-            stationItems(theme, state, vm, favs, onMore)
+            stationItems(theme, state, vm, favs, onMore, batch = batch)
         }
     }
 }
@@ -622,12 +684,32 @@ fun CustomPage(
     theme: AppTheme,
     state: UiState,
     vm: RadioViewModel,
+    batch: BatchState,
     list: List<Station>,
     onMore: (Station) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 118.dp)) {
-        item(key = "sec") { Box(Modifier.padding(horizontal = 16.dp)) { SectionHeader(theme, "我的自定义电台", sub = "${list.size}") } }
+    val batchActive = batch.active && batch.kind == BatchKind.NORMAL
+    val listIds = remember(list) { list.map { it.id } }
+    LaunchedEffect(batchActive, listIds) { if (batchActive) batch.updateCandidates(listIds) }
+    LazyColumn(
+        modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = if (batchActive) 58.dp else 8.dp,
+            bottom = 118.dp + if (batchActive) 72.dp else 0.dp,
+        ),
+    ) {
+        if (!batchActive) {
+            item(key = "sec") {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    SectionHeader(
+                        theme, "我的自定义电台", sub = "${list.size}",
+                        action = if (list.isNotEmpty()) "批量管理" else null,
+                        onAction = if (list.isNotEmpty()) ({ batch.start(BatchKind.NORMAL, null, listIds) }) else null,
+                    )
+                }
+            }
+        }
         if (list.isEmpty()) {
             item(key = "empty") {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
@@ -635,7 +717,7 @@ fun CustomPage(
                 }
             }
         } else {
-            stationItems(theme, state, vm, list, onMore)
+            stationItems(theme, state, vm, list, onMore, batch = batch)
         }
     }
 }
@@ -686,6 +768,8 @@ fun ManagePage(
     theme: AppTheme,
     state: UiState,
     vm: RadioViewModel,
+    batch: BatchState? = null,
+    onBatchConfirm: (BatchConfirmKind, List<String>) -> Unit = { _, _ -> },
     onOpenDead: () -> Unit,
     onBackup: () -> Unit,
     onRestoreBackup: () -> Unit,
@@ -707,6 +791,61 @@ fun ManagePage(
     val deletedList = remember(state.all, state.deleted) { state.all.filter { it.id in state.deleted } }
     var geoPickOpen by remember { mutableStateOf(false) }
     var geoPickProv by remember { mutableStateOf<String?>(null) }
+    val nowRecycle = System.currentTimeMillis()
+
+    // 回收站/已隐藏的批量多选：与其它列表共用顶部选择条与底部操作条（AppRoot 按 batch.kind 给动作）
+    val batchSelecting = batch != null && batch.active &&
+        (batch.kind == BatchKind.HIDDEN || batch.kind == BatchKind.DELETED)
+    if (batchSelecting) {
+        val b = batch!!
+        val kind = b.kind
+        val selList = if (kind == BatchKind.HIDDEN) hiddenList else deletedList
+        val selIds = selList.map { it.id }
+        LaunchedEffect(kind, selIds) { b.updateCandidates(selIds) }
+        LazyColumn(
+            modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = 58.dp, bottom = 190.dp),
+        ) {
+            item(key = "bsel_head") {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(Modifier.padding(horizontal = 16.dp)) {
+                        SectionHeader(
+                            theme,
+                            if (kind == BatchKind.HIDDEN) "已隐藏 · 批量管理" else "回收站 · 批量管理",
+                            sub = "${selList.size} 台",
+                        )
+                    }
+                    Text(
+                        if (kind == BatchKind.HIDDEN) "勾选后可在底部批量取消隐藏；自定义电台还可批量删除（目录电台只能隐藏）。"
+                        else "勾选后可在底部批量恢复或彻底删除；回收站内电台保留 ${RecycleBin.TTL_DAYS} 天后自动彻底删除。",
+                        color = theme.muted, fontSize = 11.5.sp, lineHeight = 17.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (selList.isEmpty()) {
+                item(key = "bsel_empty") {
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        EmptyHintCard(theme, "列表为空", "没有可批量操作的电台。")
+                    }
+                }
+            } else {
+                itemsIndexed(selList, key = { _, st -> "bsel_${st.id}" }) { idx, st ->
+                    val meta = stationMeta(st, vm) + recycleSuffix(state.deletedAt[st.id], nowRecycle, kind == BatchKind.DELETED)
+                    StationRowThemed(
+                        theme = theme, st = st, index = idx, playing = isCurrentRow(state, st), fav = st.id in state.favs, meta = meta,
+                        onClick = { b.toggle(st.id) }, onFav = {}, onMore = {},
+                        selectionMode = true, selected = st.id in b.selected,
+                        onToggleSelect = { b.toggle(st.id) },
+                        modifier = if (theme.isInk) Modifier.padding(horizontal = 6.dp) else Modifier.padding(horizontal = 16.dp, vertical = 3.dp),
+                        tags = tagsOf(st, state),
+                        program = programLineOf(state, st, pausedPrefix = true),
+                    )
+                }
+            }
+        }
+        return
+    }
 
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 124.dp)) {
         // 定位与地区（手动重新定位 / 手动选择地区 / 清除定位）
@@ -905,9 +1044,16 @@ fun ManagePage(
         item(key = "hid_head") {
             ManageCard(theme, "已隐藏", subtitle = "${hiddenList.size} 台") {
                 Text(
-                    if (hiddenList.isEmpty()) "没有被隐藏的电台。" else "隐藏的电台不再出现在列表与体检中，数据保留，可随时恢复。",
+                    if (hiddenList.isEmpty()) "没有被隐藏的电台。" else "隐藏的电台不再出现在列表与体检中，数据保留，可随时恢复；目录电台不支持删除，只能隐藏。",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
+                if (hiddenList.isNotEmpty() && batch != null) {
+                    Spacer(Modifier.height(10.dp))
+                    ThemedButton(
+                        theme, "批量管理已隐藏电台", Modifier.fillMaxWidth(), BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp,
+                        onClick = { batch.start(BatchKind.HIDDEN, null, hiddenList.map { it.id }) },
+                    )
+                }
             }
         }
         itemsIndexed(hiddenList, key = { _, s -> "hid_${s.id}" }) { _, st ->
@@ -915,19 +1061,40 @@ fun ManagePage(
                 ThemedButton(theme, "恢复", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.SECONDARY, onClick = { vm.unhide(st.id) })
             }
         }
-        // 回收站
+        // 回收站（保留 7 天，到期自动彻底删除）
         item(key = "del_head") {
             ManageCard(theme, "已删除 · 回收站", subtitle = "${deletedList.size} 台") {
                 Text(
-                    if (deletedList.isEmpty()) "回收站是空的。" else "从列表删除的电台会进这里，可以恢复或彻底移除。",
+                    if (deletedList.isEmpty()) "回收站是空的（删除的自定义电台保留 ${RecycleBin.TTL_DAYS} 天后自动彻底删除）。"
+                    else "删除的自定义电台会进这里，保留 ${RecycleBin.TTL_DAYS} 天后自动彻底删除；可恢复或立即彻底移除。",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
+                if (deletedList.isNotEmpty() && batch != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ThemedButton(
+                            theme, "批量管理", Modifier.weight(1f), BtnTone.SECONDARY, height = 36.dp, textSize = 12.sp,
+                            onClick = { batch.start(BatchKind.DELETED, null, deletedList.map { it.id }) },
+                        )
+                        ThemedButton(
+                            theme, "清空回收站", Modifier.weight(1f), BtnTone.DANGER, height = 36.dp, textSize = 12.sp,
+                            onClick = { onBatchConfirm(BatchConfirmKind.CLEAR_RECYCLE, deletedList.map { it.id }) },
+                        )
+                    }
+                }
             }
         }
         itemsIndexed(deletedList, key = { _, s -> "del_${s.id}" }) { _, st ->
-            ManageRow(theme, st.name, stationMeta(st, vm)) {
+            val meta = stationMeta(st, vm) + recycleSuffix(state.deletedAt[st.id], nowRecycle, true)
+            ManageRow(theme, st.name, meta) {
                 ThemedButton(theme, "恢复", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.SECONDARY, onClick = { vm.restoreDeleted(st.id) })
-                ThemedButton(theme, "彻底删除", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.DANGER, onClick = { vm.purge(st.id) })
+                ThemedButton(
+                    theme, "彻底删除", height = 30.dp, textSize = 11.5.sp, tone = BtnTone.DANGER,
+                    onClick = {
+                        // 手机端走二次确认（车机管理页未接入批量弹层时保持直接删除原行为）
+                        if (batch != null) onBatchConfirm(BatchConfirmKind.PURGE, listOf(st.id)) else vm.purge(st.id)
+                    },
+                )
             }
         }
         // 睡眠定时
@@ -1523,4 +1690,10 @@ fun BottomNav(
             }
         }
     }
+}
+
+/** 回收站条目的剩余保留时间后缀：` · 回收站 · 剩余 7 天（12-31 10:00 到期）`；非回收站或缺失时间戳返回空串 */
+private fun recycleSuffix(deletedAtMs: Long?, nowMs: Long, inRecycle: Boolean): String {
+    if (!inRecycle || deletedAtMs == null) return ""
+    return " · 回收站 · ${RecycleBin.remainingLabel(deletedAtMs, nowMs)}（${RecycleBin.expireAtLabel(deletedAtMs)} 到期）"
 }

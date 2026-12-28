@@ -49,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.chunlei.radio.data.Cats
+import com.chunlei.radio.data.RecycleBin
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.theme.AppTheme
@@ -193,11 +194,12 @@ fun ActionSheet(
                 ActRow(theme, GlyphKind.BAN, "标记为失效并隐藏") { vm.markDead(st.id); onDismiss() }
             }
             ActRow(theme, GlyphKind.EYE_OFF, "隐藏（保留数据，可恢复）") { vm.hide(st.id); onDismiss() }
-            ActRow(
-                theme, GlyphKind.TRASH,
-                if (st.custom) "删除自定义电台（进回收站）" else "删除（进回收站，可恢复）",
-                danger = true,
-            ) { vm.deleteStation(st.id); onDismiss() }
+            // 仅自定义电台可删除；目录电台（云听/喜马拉雅/RoamDial/全球等）只能隐藏
+            if (st.custom) {
+                ActRow(theme, GlyphKind.TRASH, "删除自定义电台（进回收站，${RecycleBin.TTL_DAYS} 天后自动彻底删除）", danger = true) {
+                    vm.deleteStation(st.id); onDismiss()
+                }
+            }
         }
     }
 }
@@ -524,7 +526,10 @@ private fun DeadCard(
                     onDismiss()
                 }
             })
-            ThemedButton(theme, "删除", Modifier.weight(0.8f), BtnTone.DANGER, height = 34.dp, textSize = 12.sp, onClick = { vm.deleteStation(st.id); onDismiss() })
+            // 仅自定义电台可删除；目录电台失效后只能重新配置或忽略（隐藏）
+            if (st.custom) {
+                ThemedButton(theme, "删除", Modifier.weight(0.8f), BtnTone.DANGER, height = 34.dp, textSize = 12.sp, onClick = { vm.deleteStation(st.id); onDismiss() })
+            }
             ThemedButton(theme, "忽略", Modifier.weight(0.8f), BtnTone.SECONDARY, height = 34.dp, textSize = 12.sp, onClick = { vm.ignoreDead(st.id); onDismiss() })
         }
     }

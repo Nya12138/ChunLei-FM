@@ -7,6 +7,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -167,6 +169,8 @@ fun SectionHeader(
     sub: String? = null,
     action: String? = null,
     onAction: (() -> Unit)? = null,
+    action2: String? = null,
+    onAction2: (() -> Unit)? = null,
 ) {
     Row(modifier.fillMaxWidth().padding(top = 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
@@ -184,6 +188,18 @@ fun SectionHeader(
             }
         }
         Spacer(Modifier.weight(1f))
+        if (action2 != null && onAction2 != null) {
+            Text(
+                text = action2,
+                color = if (theme.isSignal || theme.isGlass) theme.accent else theme.accent2,
+                fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClick = onAction2)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         if (action != null && onAction != null) {
             Text(
                 text = action,
@@ -685,6 +701,10 @@ fun programLineOf(state: UiState, st: Station, pausedPrefix: Boolean = false): S
     return ""
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.stationRowTap(tap: () -> Unit, longTap: (() -> Unit)?): Modifier =
+    if (longTap != null) this.combinedClickable(onClick = tap, onLongClick = longTap) else this.clickable(onClick = tap)
+
 @Composable
 fun StationRowThemed(
     theme: AppTheme,
@@ -700,22 +720,38 @@ fun StationRowThemed(
     tags: List<Pair<String, Color>> = emptyList(),
     /** 当前播放台正在播出的节目（节目名 · 时间），空串不显示 */
     program: String = "",
+    /** 批量多选模式：整行点击=切换选中，隐藏行内收藏/更多按钮，左侧显示圆形选择框 */
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelect: (() -> Unit)? = null,
+    /** 非选择模式下长按进入批量多选（传 null 则不启用） */
+    onLongPress: (() -> Unit)? = null,
 ) {
     val freq = StationFmt.tagOf(st).takeIf { it.isNotEmpty() }
+    val tap: () -> Unit = if (selectionMode) ({ onToggleSelect?.invoke() }) else onClick
+    val longTap: (() -> Unit)? = if (selectionMode) null else onLongPress
     when (theme.id) {
         ThemeId.INK -> {
             Row(
                 modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp))
-                    .background(if (playing) theme.rowPlayingBg ?: Color.Transparent else Color.Transparent)
-                    .clickable(onClick = onClick).padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+                    .background(
+                        if (selected) theme.accent.copy(alpha = 0.16f)
+                        else if (playing) theme.rowPlayingBg ?: Color.Transparent
+                        else Color.Transparent
+                    )
+                    .stationRowTap(tap, longTap).padding(start = 10.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                    val logo = rememberStationLogo(st.name, st.id)
-                    when {
-                        logo != null -> Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)))
-                        playing -> EqMini(listOf(theme.accent, theme.accent2), height = 13.dp)
-                        else -> Text(((index + 1).toString()).padStart(2, '0'), color = Color(0xFF5E6878), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    if (selectionMode) {
+                        SelectionCheck(theme, selected, onDark = playing && theme.isInk)
+                    } else {
+                        val logo = rememberStationLogo(st.name, st.id)
+                        when {
+                            logo != null -> Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(7.dp)))
+                            playing -> EqMini(listOf(theme.accent, theme.accent2), height = 13.dp)
+                            else -> Text(((index + 1).toString()).padStart(2, '0'), color = Color(0xFF5E6878), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
@@ -745,23 +781,35 @@ fun StationRowThemed(
                         )
                     }
                 }
-                IconBtn(GlyphKind.HEART, if (fav) theme.accent else Color(0xFF5E6878), size = 32.dp, iconSize = 17.dp, filled = fav, onClick = onFav)
-                IconBtn(GlyphKind.MORE, Color(0xFF5E6878), size = 30.dp, iconSize = 18.dp, onClick = onMore)
+                if (!selectionMode) {
+                    IconBtn(GlyphKind.HEART, if (fav) theme.accent else Color(0xFF5E6878), size = 32.dp, iconSize = 17.dp, filled = fav, onClick = onFav)
+                    IconBtn(GlyphKind.MORE, Color(0xFF5E6878), size = 30.dp, iconSize = 18.dp, onClick = onMore)
+                }
             }
         }
         ThemeId.GLASS -> {
             Row(
                 modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
-                    .then(if (playing) Modifier.background(Color(0x66FFFFFF)) else Modifier)
-                    .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+                    .then(
+                        when {
+                            selected -> Modifier.background(theme.accent.copy(alpha = 0.16f))
+                            playing -> Modifier.background(Color(0x66FFFFFF))
+                            else -> Modifier
+                        }
+                    )
+                    .stationRowTap(tap, longTap).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(tileBrush(theme, abs(st.id.hashCode()))), contentAlignment = Alignment.Center) {
-                    val logo = rememberStationLogo(st.name, st.id)
-                    if (logo != null) {
-                        Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp))
-                    } else {
-                        Text(st.name.take(1), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                if (selectionMode) {
+                    Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { SelectionCheck(theme, selected) }
+                } else {
+                    Box(Modifier.size(44.dp).clip(RoundedCornerShape(15.dp)).background(tileBrush(theme, abs(st.id.hashCode()))), contentAlignment = Alignment.Center) {
+                        val logo = rememberStationLogo(st.name, st.id)
+                        if (logo != null) {
+                            Image(logo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(44.dp))
+                        } else {
+                            Text(st.name.take(1), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Black)
+                        }
                     }
                 }
                 Column(Modifier.weight(1f).padding(start = 10.dp)) {
@@ -785,27 +833,39 @@ fun StationRowThemed(
                         modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Color(0xB3FFFFFF)).border(1.dp, Color(0xF2FFFFFF), RoundedCornerShape(8.dp)).padding(horizontal = 7.dp, vertical = 3.dp),
                     )
                 }
-                IconBtn(GlyphKind.HEART, if (fav) theme.accent2 else Color(0xFFC9C2DA), size = 32.dp, iconSize = 16.dp, filled = fav, onClick = onFav)
-                IconBtn(GlyphKind.MORE, theme.muted, size = 30.dp, iconSize = 18.dp, onClick = onMore)
+                if (!selectionMode) {
+                    IconBtn(GlyphKind.HEART, if (fav) theme.accent2 else Color(0xFFC9C2DA), size = 32.dp, iconSize = 16.dp, filled = fav, onClick = onFav)
+                    IconBtn(GlyphKind.MORE, theme.muted, size = 30.dp, iconSize = 18.dp, onClick = onMore)
+                }
             }
         }
         ThemeId.SIGNAL -> {
             val rowShape = RoundedCornerShape(12.dp)
             Row(
                 modifier.fillMaxWidth()
-                    .cardSurface(theme, shape = rowShape, bg = if (playing) theme.ink else Color.White, corner = 12.dp, hardOffset = 3.dp)
-                    .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
+                    .cardSurface(
+                        theme, shape = rowShape,
+                        bg = if (playing) theme.ink else if (selected) Color(0xFFE7EBFF) else Color.White,
+                        corner = 12.dp, hardOffset = 3.dp,
+                    )
+                    // 正在播放的选中行保持深色底，用主题色描边 + 左侧选择框共同表示选中
+                    .then(if (selected && playing) Modifier.border(2.dp, theme.accent, rowShape) else Modifier)
+                    .stationRowTap(tap, longTap).padding(horizontal = 10.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val rowLogo = rememberStationLogo(st.name, st.id)
-                if (rowLogo != null) {
-                    Image(rowLogo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)))
-                    Spacer(Modifier.width(4.dp))
+                if (selectionMode) {
+                    Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterStart) { SelectionCheck(theme, selected, onDark = playing) }
                 } else {
-                    Text(
-                        ((index + 1).toString()).padStart(2, '0'), color = if (playing) theme.highlight else Color(0xFF8C8574),
-                        fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(24.dp),
-                    )
+                    val rowLogo = rememberStationLogo(st.name, st.id)
+                    if (rowLogo != null) {
+                        Image(rowLogo.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)))
+                        Spacer(Modifier.width(4.dp))
+                    } else {
+                        Text(
+                            ((index + 1).toString()).padStart(2, '0'), color = if (playing) theme.highlight else Color(0xFF8C8574),
+                            fontSize = 11.sp, fontWeight = FontWeight.Black, modifier = Modifier.width(24.dp),
+                        )
+                    }
                 }
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -832,30 +892,42 @@ fun StationRowThemed(
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     )
                 }
-                Spacer(Modifier.width(6.dp))
-                Box(
-                    Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))
-                        .background(if (fav) theme.accent2 else Color.White, RoundedCornerShape(8.dp))
-                        .border(2.dp, theme.ink, RoundedCornerShape(8.dp))
-                        .clickable(onClick = onFav),
-                    contentAlignment = Alignment.Center,
-                ) { Glyph(GlyphKind.HEART, if (fav) Color.White else theme.ink, size = 15.dp, filled = fav) }
-                Spacer(Modifier.width(4.dp))
-                IconBtn(GlyphKind.MORE, if (playing) Color(0xFFC9C3B2) else theme.ink, size = 28.dp, iconSize = 18.dp, onClick = onMore)
+                if (!selectionMode) {
+                    Spacer(Modifier.width(6.dp))
+                    Box(
+                        Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))
+                            .background(if (fav) theme.accent2 else Color.White, RoundedCornerShape(8.dp))
+                            .border(2.dp, theme.ink, RoundedCornerShape(8.dp))
+                            .clickable(onClick = onFav),
+                        contentAlignment = Alignment.Center,
+                    ) { Glyph(GlyphKind.HEART, if (fav) Color.White else theme.ink, size = 15.dp, filled = fav) }
+                    Spacer(Modifier.width(4.dp))
+                    IconBtn(GlyphKind.MORE, if (playing) Color(0xFFC9C3B2) else theme.ink, size = 28.dp, iconSize = 18.dp, onClick = onMore)
+                }
             }
         }
         else -> { // HALO
             val activeGrad = Brush.horizontalGradient(listOf(Color(0x334C8DFF), Color(0x14B36BFF), Color.Transparent))
             Row(
                 modifier.fillMaxWidth()
-                    .background(if (playing) activeGrad else Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent)))
-                    .clickable(onClick = onClick).padding(horizontal = 13.dp, vertical = 10.dp),
+                    .background(
+                        when {
+                            selected -> Brush.horizontalGradient(listOf(theme.accent.copy(alpha = 0.18f), Color.Transparent))
+                            playing -> activeGrad
+                            else -> Brush.horizontalGradient(listOf(Color.Transparent, Color.Transparent))
+                        }
+                    )
+                    .stationRowTap(tap, longTap).padding(horizontal = 13.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    Modifier.width(4.dp).height(30.dp).clip(RoundedCornerShape(3.dp))
-                        .background(Brush.verticalGradient(listOf(theme.spectrum[abs(st.id.hashCode()) % theme.spectrum.size], theme.spectrum[(abs(st.id.hashCode()) + 1) % theme.spectrum.size]))),
-                )
+                if (selectionMode) {
+                    Box(Modifier.width(26.dp), contentAlignment = Alignment.CenterStart) { SelectionCheck(theme, selected, onDark = playing) }
+                } else {
+                    Box(
+                        Modifier.width(4.dp).height(30.dp).clip(RoundedCornerShape(3.dp))
+                            .background(Brush.verticalGradient(listOf(theme.spectrum[abs(st.id.hashCode()) % theme.spectrum.size], theme.spectrum[(abs(st.id.hashCode()) + 1) % theme.spectrum.size]))),
+                    )
+                }
                 Column(Modifier.weight(1f).padding(start = 11.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(st.name, color = theme.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
@@ -874,8 +946,10 @@ fun StationRowThemed(
                 if (freq != null) {
                     Text(freq, color = theme.inkSoft, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(end = 2.dp))
                 }
-                IconBtn(GlyphKind.HEART, if (fav) theme.accent2 else Color(0xFF5B6379), size = 30.dp, iconSize = 16.dp, filled = fav, onClick = onFav)
-                IconBtn(GlyphKind.MORE, Color(0xFF5B6379), size = 28.dp, iconSize = 17.dp, onClick = onMore)
+                if (!selectionMode) {
+                    IconBtn(GlyphKind.HEART, if (fav) theme.accent2 else Color(0xFF5B6379), size = 30.dp, iconSize = 16.dp, filled = fav, onClick = onFav)
+                    IconBtn(GlyphKind.MORE, Color(0xFF5B6379), size = 28.dp, iconSize = 17.dp, onClick = onMore)
+                }
             }
         }
     }

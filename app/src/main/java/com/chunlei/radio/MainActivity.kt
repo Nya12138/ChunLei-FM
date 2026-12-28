@@ -62,10 +62,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.chunlei.radio.data.Cats
+import com.chunlei.radio.data.RecycleBin
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.theme.AppThemes
 import com.chunlei.radio.theme.LocalAppTheme
 import com.chunlei.radio.ui.ActionSheet
+import com.chunlei.radio.ui.BatchAction
+import com.chunlei.radio.ui.BatchActionBar
+import com.chunlei.radio.ui.BatchConfirmKind
+import com.chunlei.radio.ui.BatchKind
+import com.chunlei.radio.ui.BatchState
+import com.chunlei.radio.ui.BatchTopBar
+import com.chunlei.radio.ui.BtnTone
+import com.chunlei.radio.ui.GlyphKind
 import com.chunlei.radio.ui.AllPage
 import com.chunlei.radio.ui.AppBackground
 import com.chunlei.radio.ui.BluetoothSyncSheet
@@ -163,6 +172,7 @@ private sealed interface Sheet {
     data object ResetConfirm : Sheet
     data object Bluetooth : Sheet
     data object Eq : Sheet
+    data class BatchConfirm(val kind: BatchConfirmKind, val ids: List<String>) : Sheet
     data class Lines(val st: Station) : Sheet
     data class Icon(val st: Station) : Sheet
     data class Epg(val st: Station) : Sheet
@@ -210,6 +220,8 @@ fun AppRoot(vm: RadioViewModel) {
     var limit by rememberSaveable { mutableIntStateOf(120) }
     var sheet by remember { mutableStateOf<Sheet?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    // 电台批量多选（首页/全部/收藏/自定义/已隐藏/回收站共用；切换标签页或返回时退出）
+    val batch = remember { BatchState() }
 
     // 状态栏 / 导航栏图标明暗随主题
     LaunchedEffect(theme.id) {
@@ -352,20 +364,30 @@ fun AppRoot(vm: RadioViewModel) {
             )
         }.collectLatest { v ->
             delay(220)
-            vm.persistUiPosition(
-                v[0] as String, v[1] as String,
-                v[2] as Int, v[3] as Int, v[4] as Int, v[5] as Int,
-            )
+            // 批量多选期间页面头部/卡片项被临时隐藏，LazyColumn 下标会变化：此时不落盘，避免记住错位位置
+            if (!batch.active) {
+                vm.persistUiPosition(
+                    v[0] as String, v[1] as String,
+                    v[2] as Int, v[3] as Int, v[4] as Int, v[5] as Int,
+                )
+            }
         }
     }
 
-    // 返回键：先关弹层（同时清行菜单候选队列），再回「本地」标签
-    BackHandler(enabled = sheet != null || tab != "local") {
-        if (sheet != null) {
-            vm.clearRowMenuHint()
-            sheet = null
-        } else tab = "local"
+    // 返回键：先关弹层（同时清行菜单候选队列），再退出批量多选，最后回「本地」标签
+    BackHandler(enabled = sheet != null || batch.active || tab != "local") {
+        when {
+            sheet != null -> {
+                vm.clearRowMenuHint()
+                sheet = null
+            }
+            batch.active -> batch.exit()
+            else -> tab = "local"
+        }
     }
+
+    // 切换标签页时退出批量多选（避免把上一页的选中项带到另一页）
+    LaunchedEffect(tab) { batch.exit() }
 
     // 录音功能关闭时：若当前正停在「录音」页则退回首页（底部「录音」入口同时隐藏）
     LaunchedEffect(state.recEnabled) {
@@ -375,6 +397,8 @@ fun AppRoot(vm: RadioViewModel) {
     // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
     val cfg = LocalConfiguration.current
     val isCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
+    // 批量多选只用于手机端列表；旋转/投屏切入车机时退出，避免选择条不显示而状态残留
+    LaunchedEffect(isCar) { if (isCar) batch.exit() }
 
     Box(Modifier.fillMaxSize()) {
         if (isCar) {
@@ -411,7 +435,7 @@ fun AppRoot(vm: RadioViewModel) {
                 Box(Modifier.fillMaxWidth().weight(1f).statusBarsPadding()) {
                     when (tab) {
                         "local" -> HomePage(
-                            theme = theme, state = state, vm = vm, groups = localGroups,
+                            theme = theme, state = state, vm = vm, batch = batch, groups = localGroups,
                             chip = homeChip, onChip = { homeChip = it },
                             onOpenFav = { tab = "fav" },
                             onOpenRecent = { tab = "fav" },
@@ -431,7 +455,7 @@ fun AppRoot(vm: RadioViewModel) {
                             modifier = Modifier.fillMaxSize(),
                         )
                         "all" -> AllPage(
-                            theme = theme, state = state, vm = vm, list = shownAll,
+                            theme = theme, state = state, vm = vm, batch = batch, list = shownAll,
                             provFilter = provFilter, onProvFilter = { provFilter = it; cityFilter = ""; limit = 120 },
                             cityFilter = cityFilter, onCityFilter = { cityFilter = it; limit = 120 },
                             catFilter = catFilter, onCatFilter = { catFilter = it; limit = 120 },
@@ -447,11 +471,11 @@ fun AppRoot(vm: RadioViewModel) {
                             onLocate = onLocate, modifier = Modifier.fillMaxSize(),
                         )
                         "fav" -> FavPage(
-                            theme = theme, state = state, vm = vm, recent = recentList, favs = favList,
+                            theme = theme, state = state, vm = vm, batch = batch, recent = recentList, favs = favList,
                             onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
                         )
                         "custom" -> CustomPage(
-                            theme = theme, state = state, vm = vm, list = customList,
+                            theme = theme, state = state, vm = vm, batch = batch, list = customList,
                             onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
                         )
                         "recordings" -> RecordingsPage(
@@ -459,6 +483,8 @@ fun AppRoot(vm: RadioViewModel) {
                         )
                         else -> ManagePage(
                             theme = theme, state = state, vm = vm,
+                            batch = batch,
+                            onBatchConfirm = { kind, ids -> sheet = Sheet.BatchConfirm(kind, ids) },
                             onOpenDead = { sheet = Sheet.Dead },
                             onBackup = { sheet = Sheet.Export },
                             onRestoreBackup = { sheet = Sheet.Import },
@@ -478,6 +504,67 @@ fun AppRoot(vm: RadioViewModel) {
                                 toast = "已复制作者 QQ：2512246855"
                             },
                             modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                    // 批量多选：顶部选择条 + 底部操作条（按当前语境给动作；选中为空时按钮禁用）
+                    if (batch.active) {
+                        BatchTopBar(theme, batch, Modifier.align(Alignment.TopCenter))
+                        val ids = batch.selected
+                        // 仅自定义电台可删除：目录电台（云听/喜马拉雅/RoamDial/全球等）只能收藏/隐藏；
+                        // 删除动作只在已选中包含自定义电台时出现，且只处理其中的自定义电台
+                        val customIdsOfState = state.custom.map { it.id }.toHashSet()
+                        val deletable = ids.filter { it in customIdsOfState }
+                        val actions: List<BatchAction> = when (batch.kind) {
+                            BatchKind.NORMAL -> buildList {
+                                val allFav = ids.isNotEmpty() && ids.all { it in state.favs }
+                                add(
+                                    BatchAction(if (allFav) "取消收藏" else "收藏", GlyphKind.HEART, BtnTone.SECONDARY) {
+                                        vm.setFavBatch(ids, !allFav)
+                                        batch.exit()
+                                    },
+                                )
+                                add(
+                                    BatchAction("隐藏", GlyphKind.EYE_OFF, BtnTone.SECONDARY) {
+                                        vm.setHiddenBatch(ids, true)
+                                        batch.exit()
+                                    },
+                                )
+                                if (deletable.isNotEmpty()) {
+                                    add(
+                                        BatchAction("删除", GlyphKind.TRASH, BtnTone.DANGER) {
+                                            sheet = Sheet.BatchConfirm(BatchConfirmKind.TO_RECYCLE, ids.toList())
+                                        },
+                                    )
+                                }
+                            }
+                            BatchKind.HIDDEN -> buildList {
+                                add(
+                                    BatchAction("取消隐藏", GlyphKind.CHECK, BtnTone.SECONDARY) {
+                                        vm.setHiddenBatch(ids, false)
+                                        batch.exit()
+                                    },
+                                )
+                                if (deletable.isNotEmpty()) {
+                                    add(
+                                        BatchAction("删除", GlyphKind.TRASH, BtnTone.DANGER) {
+                                            sheet = Sheet.BatchConfirm(BatchConfirmKind.TO_RECYCLE, ids.toList())
+                                        },
+                                    )
+                                }
+                            }
+                            BatchKind.DELETED -> listOf(
+                                BatchAction("恢复", GlyphKind.CHECK, BtnTone.SECONDARY) {
+                                    vm.restoreStations(ids)
+                                    batch.exit()
+                                },
+                                BatchAction("彻底删除", GlyphKind.TRASH, BtnTone.DANGER) {
+                                    sheet = Sheet.BatchConfirm(BatchConfirmKind.PURGE, ids.toList())
+                                },
+                            )
+                        }
+                        BatchActionBar(
+                            theme, actions, enabled = ids.isNotEmpty(),
+                            modifier = Modifier.align(Alignment.BottomCenter),
                         )
                     }
                 }
@@ -528,6 +615,50 @@ fun AppRoot(vm: RadioViewModel) {
                     is Sheet.Lines -> LinesSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Icon -> IconEditorSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Epg -> EpgSheet(theme, state, s.st, onDismiss = { sheet = null })
+                    is Sheet.BatchConfirm -> {
+                        val ids = s.ids
+                        val title: String
+                        val message: String
+                        val btn: String
+                        when (s.kind) {
+                            BatchConfirmKind.TO_RECYCLE -> {
+                                val customIds = state.custom.map { it.id }.toHashSet()
+                                val customCount = ids.count { it in customIds }
+                                val skipped = ids.size - customCount
+                                title = "删除自定义电台"
+                                message = buildString {
+                                    append("将删除选中的 ").append(customCount).append(" 个自定义电台，移入回收站？\n")
+                                    if (skipped > 0) {
+                                        append("其中 ").append(skipped).append(" 个目录电台不支持删除，将自动忽略（目录电台只能隐藏）。\n")
+                                    }
+                                    append("回收站保留 ").append(RecycleBin.TTL_DAYS).append(" 天后会自动彻底删除，期间可在「管理 → 回收站」恢复。")
+                                }
+                                btn = "移入回收站"
+                            }
+                            BatchConfirmKind.PURGE -> {
+                                title = "彻底删除"
+                                message = "将彻底删除选中的 ${ids.size} 个电台及其本地数据（自定义电台配置、收藏、隐藏与本地线路覆盖等），无法恢复。"
+                                btn = "彻底删除"
+                            }
+                            BatchConfirmKind.CLEAR_RECYCLE -> {
+                                title = "清空回收站"
+                                message = "将彻底删除回收站内的 ${ids.size} 个电台及其本地配置，无法恢复。"
+                                btn = "清空回收站"
+                            }
+                        }
+                        ConfirmSheet(
+                            theme, title, message, btn, danger = true,
+                            onConfirm = {
+                                when (s.kind) {
+                                    BatchConfirmKind.TO_RECYCLE -> vm.deleteStations(ids.toSet())
+                                    BatchConfirmKind.PURGE -> vm.purgeStations(ids.toSet())
+                                    BatchConfirmKind.CLEAR_RECYCLE -> vm.clearRecycleBin()
+                                }
+                                batch.exit()
+                            },
+                            onDismiss = { sheet = null },
+                        )
+                    }
                     Sheet.ResetConfirm -> ConfirmSheet(
                         theme, "恢复初始电台库",
                         "会清空收藏、预设、隐藏 / 删除、自定义电台以及所有线路修改和失效记录，且无法撤销。",

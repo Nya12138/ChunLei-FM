@@ -24,6 +24,10 @@ class RadioStore(context: Context) {
     val presets = ArrayList<String?>(List(6) { null })
     val hidden = HashSet<String>()
     val deleted = HashSet<String>()
+    /** 移入回收站的时间（毫秒）：回收站保留 7 天后自动彻底删除；旧数据缺时间戳时在 load 中按当前时间兜底 */
+    val deletedAt = HashMap<String, Long>()
+    /** 回收站彻底删除后的永久墓碑 id：目录（RoamDial 等）电台不在本地存清单，需要墓碑防止 refresh 后重新出现 */
+    val purged = HashSet<String>()
     val custom = ArrayList<Station>()
     val overrides = HashMap<String, Override>()
     val dead = HashMap<String, DeadInfo>()
@@ -64,8 +68,9 @@ class RadioStore(context: Context) {
 
     // ------------------------------------------------------------------ 读写
 
-    private fun load() {
-        val raw = prefs.getString("state", null) ?: return
+    /** 从 prefs 加载；返回 false 表示 JSON 解析/字段读取中途失败（已尽量保留默认值，调用方决定是否回滚） */
+    private fun load(): Boolean {
+        val raw = prefs.getString("state", null) ?: return true
         try {
             val o = JSONObject(raw)
             val f = o.optJSONArray("favs")
@@ -88,6 +93,26 @@ class RadioStore(context: Context) {
 
             val d = o.optJSONArray("deleted")
             if (d != null) for (i in 0 until d.length()) deleted.add(d.getString(i))
+            val dAt = o.optJSONObject("deletedAt")
+            if (dAt != null) {
+                val keys = dAt.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val ts = dAt.optLong(k, 0L)
+                    if (ts > 0L) deletedAt[k] = ts
+                }
+            }
+            // 旧版本/旧备份没有 deletedAt：所有在回收站里的电台按「现在」起算 7 天（避免升级即清空）；
+            // 同时剔除已不在 deleted 集合里的陈旧时间戳
+            val nowDeleted = System.currentTimeMillis()
+            for (id in deleted) if (!deletedAt.containsKey(id)) deletedAt[id] = nowDeleted
+            val itDel = deletedAt.entries.iterator()
+            while (itDel.hasNext()) {
+                if (itDel.next().key !in deleted) itDel.remove()
+            }
+
+            val pr = o.optJSONArray("purged")
+            if (pr != null) for (i in 0 until pr.length()) pr.optString(i).takeIf { it.isNotBlank() }?.let { purged.add(it) }
 
             val c = o.optJSONArray("custom")
             if (c != null) {
@@ -186,8 +211,10 @@ class RadioStore(context: Context) {
                 uiCardsIndex = ui.optInt("cardsIndex", 0).coerceAtLeast(0)
                 uiCardsOffset = ui.optInt("cardsOffset", 0).coerceAtLeast(0)
             }
+            return true
         } catch (_: Exception) {
-            // 数据损坏：保留默认值，下次保存时覆盖
+            // 数据损坏：调用方（importJson）可回滚；启动时保留已读默认值/部分值，下次保存覆盖
+            return false
         }
     }
 
@@ -199,6 +226,10 @@ class RadioStore(context: Context) {
         o.put("presets", JSONArray().also { arr -> presets.forEach { arr.put(it ?: JSONObject.NULL) } })
         o.put("hidden", JSONArray(hidden.toList()))
         o.put("deleted", JSONArray(deleted.toList()))
+        o.put("deletedAt", JSONObject().also { dt ->
+            deleted.forEach { id -> deletedAt[id]?.let { dt.put(id, it) } }
+        })
+        o.put("purged", JSONArray(purged.toList()))
         o.put("custom", JSONArray().also { arr ->
             custom.forEach { s ->
                 arr.put(JSONObject().apply {
@@ -276,6 +307,8 @@ class RadioStore(context: Context) {
         for (i in 0..5) presets[i] = null
         hidden.clear()
         deleted.clear()
+        deletedAt.clear()
+        purged.clear()
         custom.clear()
         overrides.clear()
         dead.clear()
@@ -340,15 +373,23 @@ class RadioStore(context: Context) {
             val backup = toJson()
             try {
                 // 先清空再走 load 逻辑
-                favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear()
+                favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear(); deletedAt.clear()
                 uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
-                custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
+                purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
                 prefs.edit().putString("state", o.toString()).apply()
-                load()
+                // load 内部吞掉解析异常：返回 false 时必须抛出让外层回滚，避免坏备份被半导入并覆盖落盘
+                if (!load()) throw IllegalStateException("backup load failed")
                 save()
                 true
             } catch (e: Exception) {
+                // 回滚：恢复 prefs 备份，并把内存中的集合也清空后从备份重新加载（此前只恢复 prefs 会留下半清空的内存状态）
                 prefs.edit().putString("state", backup.toString()).apply()
+                runCatching {
+                    favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear(); deletedAt.clear()
+                    uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
+                    purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
+                    load()
+                }
                 false
             }
         } catch (_: Exception) {

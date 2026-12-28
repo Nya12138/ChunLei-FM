@@ -35,6 +35,7 @@ import com.chunlei.radio.data.GlobalState
 import com.chunlei.radio.data.Override
 import com.chunlei.radio.data.ProgSlot
 import com.chunlei.radio.data.ProgramCache
+import com.chunlei.radio.data.RecycleBin
 import com.chunlei.radio.data.AudioProbe
 import com.chunlei.radio.data.RecFormat
 import com.chunlei.radio.data.RecordingSegmentTracker
@@ -154,6 +155,8 @@ data class UiState(
     val presets: List<String?> = List(6) { null },
     val hidden: Set<String> = emptySet(),
     val deleted: Set<String> = emptySet(),
+    /** 回收站内各电台的删除时间（毫秒）：用于展示「剩余 N 天」，满 7 天由启动/回前台自动彻底删除 */
+    val deletedAt: Map<String, Long> = emptyMap(),
     val dead: Map<String, DeadInfo> = emptyMap(),
     val deadIgnored: Set<String> = emptySet(),
     val custom: List<Station> = emptyList(),
@@ -723,6 +726,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     init {
+        // 回收站保留 7 天：启动时先把已到期条目彻底清理，再进入首屏加载（避免过期条目短暂出现）
+        runCatching { purgeExpiredRecycle() }
         StationIcon.init(application)
         AudioFx.init(application)
         CcshIptv.init(application)
@@ -1215,9 +1220,21 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 syncFrom = ov.syncFrom.orEmpty(),
             )
         }
-        val all = rd + custom
+        // 彻底删除（回收站清空/到期自动清理）的目录台以 purged 墓碑永久过滤，避免刷新后重新出现。
+        // 同台变体会随目录加载情况变化主 id（例如离线时主台是 g-rd-*，联网后可能合并为 yt-*）：
+        // 任一合并组成员（alias 子 id 或主 id）命中墓碑，整个组一并过滤；自定义台只用 store.custom 保存，不受目录墓碑影响
+        val purgedResolved = HashSet<String>(store.purged)
+        for ((child, main) in aliasIds) {
+            if (child in store.purged || main in store.purged) {
+                purgedResolved.add(child)
+                purgedResolved.add(main)
+            }
+        }
+        val all = rd.filter { it.id !in purgedResolved } + custom
         val hidden = store.hidden.toSet()
         val deleted = store.deleted.toSet()
+        val nowDeleted = System.currentTimeMillis()
+        val deletedAtMap = deleted.associateWith { id -> store.deletedAt[id] ?: nowDeleted }
         val visible = all.filter { it.id !in hidden && it.id !in deleted }
         // id→台 索引：整表构建后原子替换（不原地 clear，避免并发读看到空表）；
         // 与 _ui.update 放在同一把 indexLock 内成对更新，避免 allIndex 与 UiState.all 来自不同批次
@@ -1240,6 +1257,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     presets = store.presets.map { it?.let { id -> alias(id) ?: id } },
                     hidden = hidden,
                     deleted = deleted,
+                    deletedAt = deletedAtMap,
                     dead = store.dead.toMap(),
                     deadIgnored = store.deadIgnored.toSet(),
                     custom = custom,
@@ -2802,6 +2820,14 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     /** 回到前台：立即撤销伪暂停（恢复为 PLAYING），不影响音频 */
     fun onAppForeground() {
         appInBackground = false
+        runCatching {
+            // 跨天/长时间后台回到前台时，清理回收站里已满 7 天的电台；
+            // 仅在首次加载完成后执行（init 的启动清理已在后台刷新前同步做完，避免与后台 refresh 并发改动 store）
+            if (_ui.value.ready && purgeExpiredRecycle() > 0) {
+                refresh()
+                messages.tryEmit("回收站中保留超过 ${RecycleBin.TTL_DAYS} 天的电台已自动彻底删除")
+            }
+        }
         PlaybackService.cancelIslandNudge()
         // 保底：从原子岛/通知栏回前台后，若节目丢失/已过节目结束点（后台/暂停降频期间）则强制重拉
         (currentStation ?: pendingMediaStation)?.let { st ->
@@ -3589,6 +3615,34 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         PlaybackService.refreshFavButton()
     }
 
+    /** 批量收藏 / 取消收藏（不重建全量列表；收藏多选一次只刷一次状态） */
+    fun setFavBatch(ids: Set<String>, fav: Boolean) {
+        // 回收站内的电台不改收藏
+        val list = ids.filter { it.isNotBlank() && it !in store.deleted }.distinct()
+        if (list.isEmpty()) return
+        var changed = 0
+        for (id in list) {
+            val has = store.favs.contains(id)
+            if (fav && !has) {
+                store.favs.add(id)
+                changed++
+            } else if (!fav && has) {
+                store.favs.remove(id)
+                changed++
+            }
+        }
+        store.save()
+        _ui.update { it.copy(favs = store.favs.map { alias(it) ?: it }.toSet()) }
+        PlaybackService.refreshFavButton()
+        messages.tryEmit(
+            when {
+                changed == 0 -> if (fav) "选中的电台均已在收藏中" else "选中的电台均未收藏"
+                fav -> "已收藏 ${list.size} 个电台"
+                else -> "已取消收藏 ${list.size} 个电台"
+            }
+        )
+    }
+
     fun setPreset(index: Int, id: String?) {
         if (index !in 0..5) return
         store.presets[index] = id
@@ -3611,13 +3665,62 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         refresh()
     }
 
+    /** 批量隐藏 / 取消隐藏（取消隐藏用于「管理 → 已隐藏」的多选；正常列表不含隐藏台） */
+    fun setHiddenBatch(ids: Set<String>, hidden: Boolean) {
+        // 回收站内不重复隐藏（避免恢复后又处于隐藏态），文案按实际生效条数计数
+        val list = ids.filter { it.isNotBlank() && !(hidden && it in store.deleted) }.distinct()
+        if (list.isEmpty()) return
+        for (id in list) {
+            if (hidden) {
+                store.dead.remove(id) // 手动隐藏不再标记为失效
+                store.hidden.add(id)
+            } else {
+                store.hidden.remove(id)
+            }
+        }
+        store.save()
+        refresh()
+        messages.tryEmit(
+            if (hidden) "已隐藏 ${list.size} 个电台（可在「管理 → 已隐藏」恢复）"
+            else "已恢复显示 ${list.size} 个电台"
+        )
+    }
+
+    /** 单条删除（仅自定义电台；目录电台不支持删除，只能隐藏） */
     fun deleteStation(id: String) {
-        store.hidden.remove(id)
-        store.favs.remove(id)
-        for (i in 0..5) if (store.presets[i] == id) store.presets[i] = null
-        store.deleted.add(id)
-        store.dead.remove(id)
-        if (currentStation?.id == id) {
+        deleteStations(setOf(id))
+    }
+
+    /**
+     * 批量删除自定义电台（移入回收站，保留 7 天后自动彻底删除，期间可在「管理 → 回收站」恢复）。
+     * 仅自定义电台可删除：目录电台（云听 / 喜马拉雅 / RoamDial / 全球等联网目录）没有删除入口，
+     * 只能隐藏；混选时忽略其中的目录电台并在提示中说明。
+     */
+    fun deleteStations(ids: Set<String>) {
+        // 已在回收站里的电台不重复删除/不重置 7 天倒计时
+        val valid = ids.filter { it.isNotBlank() && it !in store.deleted }.distinct()
+        if (valid.isEmpty()) return
+        val customIds = store.custom.map { it.id }.toHashSet()
+        val list = valid.filter { it in customIds }
+        val skipped = valid.size - list.size
+        if (list.isEmpty()) {
+            // 全是目录电台（或不在自定义列表）：不动任何数据，只提示
+            messages.tryEmit("目录电台不支持删除，只能隐藏（已跳过 ${skipped} 个）")
+            return
+        }
+        val now = System.currentTimeMillis()
+        var stopCurrent = false
+        for (id in list) {
+            store.hidden.remove(id)
+            store.favs.remove(id)
+            for (i in 0..5) if (store.presets[i] == id) store.presets[i] = null
+            store.deleted.add(id)
+            store.deletedAt[id] = now
+            store.dead.remove(id)
+            if (currentStation?.id == id) stopCurrent = true
+            if (pendingStation?.id == id) pendingStation = null
+        }
+        if (stopCurrent) {
             stopPlayback()
             currentStation = null
             _ui.update { it.copy(current = null) }
@@ -3625,28 +3728,135 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
         store.save()
         refresh()
-        messages.tryEmit("已移入回收站，可在「管理 → 已删除」恢复")
+        messages.tryEmit(
+            "已将 ${list.size} 个自定义电台移入回收站（保留 ${RecycleBin.TTL_DAYS} 天，可在「管理 → 回收站」恢复）" +
+                if (skipped > 0) "；已忽略 $skipped 个目录电台（不支持删除，只能隐藏）" else ""
+        )
     }
 
     /** 从回收站恢复 */
     fun restoreDeleted(id: String) {
-        store.deleted.remove(id)
+        restoreStations(setOf(id))
+    }
+
+    /** 批量从回收站恢复 */
+    fun restoreStations(ids: Set<String>) {
+        val list = ids.filter { store.deleted.contains(it) }
+        if (list.isEmpty()) return
+        for (id in list) {
+            store.deleted.remove(id)
+            store.deletedAt.remove(id)
+            store.hidden.remove(id) // 兜底旧/异常数据：恢复后保证重新可见
+        }
         store.save()
         refresh()
+        messages.tryEmit("已恢复 ${list.size} 个电台")
     }
 
     /** 彻底移除（回收站里清掉） */
     fun purge(id: String) {
-        store.deleted.remove(id)
-        store.hidden.remove(id)
-        store.favs.remove(id)
-        for (i in 0..5) if (store.presets[i] == id) store.presets[i] = null
-        store.custom.removeAll { it.id == id }
-        store.overrides.remove(id)
-        store.dead.remove(id)
-        store.deadIgnored.remove(id)
+        purgeStored(setOf(id))
         store.save()
         refresh()
+    }
+
+    /** 批量彻底删除（仅处理回收站内的条目，避免误删正常电台） */
+    fun purgeStations(ids: Set<String>) {
+        val list = ids.filter { store.deleted.contains(it) }.toSet()
+        if (list.isEmpty()) return
+        purgeStored(list)
+        store.save()
+        refresh()
+        messages.tryEmit("已彻底删除 ${list.size} 个电台")
+    }
+
+    /** 清空回收站（全部彻底删除） */
+    fun clearRecycleBin() {
+        val all = store.deleted.toSet()
+        if (all.isEmpty()) return
+        val realCount = all.count { allIndex.containsKey(it) }
+        purgeStored(all)
+        store.save()
+        refresh()
+        messages.tryEmit("已清空回收站（${realCount} 个电台彻底删除）")
+    }
+
+    /**
+     * 彻底删除若干电台的全部本地数据（回收站/隐藏/收藏/预设/自定义配置/线路覆盖/失效记录/最近与队列），
+     * 并写入 `store.purged` 墓碑（目录台本地无清单，否则刷新后会重新出现）；不负责 save/refresh。
+     */
+    private fun purgeStored(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        // 只对当前清单中真实存在的 id 执行彻底删除。不在 allIndex 的「幽灵 id」（旧版本/旧别名遗留的回收站脏记录）
+        // 仅清掉回收站记录本身，不写墓碑、不牵连其当前主台的数据，避免误删仍正常存在的电台
+        val real = ids.filter { it.isNotBlank() && allIndex.containsKey(it) }.toSet()
+        val ghosts = ids - real
+        for (g in ghosts) {
+            store.deleted.remove(g)
+            store.deletedAt.remove(g)
+        }
+        if (real.isEmpty()) return
+
+        // 合并组内所有成员 id（主台 + 当前 alias 子台）+ 旧 alias 源，一起清理本地数据；
+        // 这样无论当前主 id 是 yt-* 还是 g-rd-*（离线/联网目录变化），彻底删除都会整组生效
+        val groupIds = HashSet<String>()
+        for (id in real) {
+            val target = alias(id) ?: id
+            groupIds.add(id)
+            groupIds.add(target)
+            for ((child, main) in aliasIds) if (main == target) groupIds.add(child)
+        }
+        val customIds = store.custom.map { it.id }.toHashSet()
+        var removedCurrent = false
+        for (id in groupIds) {
+            store.deleted.remove(id)
+            store.deletedAt.remove(id)
+            store.hidden.remove(id)
+            store.favs.remove(id)
+            for (i in 0..5) if (store.presets[i] == id) store.presets[i] = null
+            store.custom.removeAll { it.id == id }
+            store.overrides.remove(id)
+            store.dead.remove(id)
+            store.deadIgnored.remove(id)
+            store.recent.removeAll { it == id }
+            store.playQueue.removeAll { it == id }
+            if (store.last == id) store.last = null
+            if (currentStation?.id == id) removedCurrent = true
+            if (pendingStation?.id == id) pendingStation = null
+        }
+        // 墓碑只记录目录台（本地无清单，不写墓碑刷新后会重新出现）；自定义电台从 store.custom 移除即彻底消失，
+        // 不写墓碑以免阻止日后通过备份/蓝牙重新导入同 id 自定义台
+        for (id in groupIds) if (id !in customIds) store.purged.add(id)
+        // 当前播放队列/兜底队列同步剔除（避免上下台或通知兜底继续命中已删除电台）
+        navScopeIds = navScopeIds.filter { it !in groupIds }
+        navScopeSet = navScopeIds.toHashSet()
+        tuneQueue = tuneQueue.filter { it.id !in groupIds }
+        if (removedCurrent) {
+            stopPlayback()
+            currentStation = null
+            _ui.update { it.copy(current = null) }
+        }
+    }
+
+    /**
+     * 清理回收站中已满 7 天的电台并彻底删除其本地数据；返回清理数量。
+     * 缺失时间戳的历史条目按「当前时间」起算（与 RadioStore.load 兜底一致），不会立即被清。
+     */
+    private fun purgeExpiredRecycle(): Int {
+        val now = System.currentTimeMillis()
+        val expired = HashSet<String>()
+        for (id in store.deleted) {
+            val at = store.deletedAt[id]
+            if (at == null) {
+                store.deletedAt[id] = now
+                continue
+            }
+            if (RecycleBin.isExpired(at, now)) expired.add(id)
+        }
+        if (expired.isEmpty()) return 0
+        purgeStored(expired)
+        store.save()
+        return expired.size
     }
 
     /** 新增或修改自定义电台 */
@@ -4776,7 +4986,17 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val ok = store.importJson(text)
         if (ok) {
             runCatching { applyFxFromBackup(JSONObject(text)) }
+            // 导入的备份里回收站条目可能已超过 7 天：导入后立即按到期策略彻底清理
+            runCatching { purgeExpiredRecycle() }
             refresh()
+            // 导入后旧 currentStation 可能已被新备份删除/进回收站/墓碑：停止播放并清空，避免继续播放已不存在的台
+            currentStation?.let { cur ->
+                if (allIndex[cur.id] == null || store.deleted.contains(cur.id) || store.purged.contains(cur.id)) {
+                    runCatching { stopPlayback() }
+                    currentStation = null
+                    _ui.update { it.copy(current = null) }
+                }
+            }
             val restored = store.playQueue.map { alias(it) ?: it }.filter { it.isNotBlank() }.distinct().take(RadioStore.MAX_PLAY_QUEUE)
             navScopeIds = restored
             navScopeSet = restored.toHashSet()
