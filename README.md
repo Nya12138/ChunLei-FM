@@ -26,7 +26,7 @@
 - **全球电台**：接入 RoamDial（Radio Browser 快照 + 真实探测 + ICY 曲目）、Radio Browser 多镜像与 GeoNames 离线地理库 —— 4 万+ 可播电台、200+ 国家/地区，支持搜索 / 分类 / 国家筛选 / 随机调台 / 一键加入频道簿
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
-- **仓库**：<https://github.com/Nya12138/ChunLei-FM> · GNU GPL v3（开源协议全文见 [LICENSE](LICENSE) 与「七、开源协议」）
+- **仓库**：<https://github.com/Nya12138/ChunLei-FM> · GNU GPL v3（[LICENSE](LICENSE)）+ NO CLAUDE 附加声明（[LICENSE-MITNC](LICENSE-MITNC)），说明见「七、开源协议」
 - minSdk 24 / targetSdk 35 / versionName 1.27.1（版本以 `app/build.gradle.kts` 为准）
 
 ---
@@ -277,10 +277,20 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 七、开源协议
 
-本项目采用 **GNU General Public License v3.0（GPL-3.0，仅第 3 版）**，版权所有人：Nya（Copyright © 2026 Nya · QQ 2512246855）。协议全文见 [LICENSE](LICENSE)（GPL-3.0 官方原文）；适用对象为仓库内全部源码与文档（Android App `app/`、`tools/` 脚本、`previews/`、本 README、更新日志），以及同一项目的桌面端 `ChunLeiFM-PC/`（对外发布时同样适用 GPL-3.0）。
+本项目采用 **GNU General Public License v3.0（GPL-3.0，仅第 3 版）**，版权所有人：Nya（Copyright © 2026 Nya · QQ 2512246855）。协议全文见 [LICENSE](LICENSE)（GPL-3.0 官方原文）；适用对象为仓库内全部源码与文档（Android App `app/`、`tools/` 脚本、`previews/`、本 README、更新日志），以及同一项目的桌面端 `ChunLeiFM-PC/`（对外发布时同样适用 GPL-3.0）。此外，版权所有人另附 **NO CLAUDE 排除声明**（[LICENSE-MITNC](LICENSE-MITNC)，见文末「附加声明：NO CLAUDE」），对 Anthropic, PBC 及其关联方与 Claude 等主体不授予任何权利。
 
 - **可以使用与修改**：任何人都可以自由使用、修改、再分发本项目，**商用同样不需要另行取得作者授权**；
 - **分发衍生软件必须开源**：只要对外分发（发布修改版 / 二次打包 / 集成进自有软件 / 上架应用商店 / 预装分发等），衍生软件**必须同样以 GPL-3.0 开源**，向接收者提供完整对应源码（含你对本项目的修改），并保留原始版权声明与许可声明、不得附加限制开源义务的附加条款；
 - **不提供担保**：本软件按「现状」提供，不附带任何明示或暗示的担保（详见 LICENSE 全文）；
 - **仅自用 / 组织内部使用**：不对外分发衍生作品时，不触发公开源码义务；
 - **说明**：GPL-3.0 约束的是「分发」行为；若日后希望「把源码部署成在线服务（SaaS）也必须开源」，需改用 AGPL-3.0。第三方目录 / 地图数据的许可说明见「五、数据来源」「六、已知限制」，与代码许可相互独立。
+
+### 附加声明：NO CLAUDE（参照 MITNC-1.0）
+
+在 GPL-3.0 之外，版权所有人另行附加了 **NO CLAUDE 排除声明**（全文见 [LICENSE-MITNC](LICENSE-MITNC)，参照 2026-12-19 The Shop 发布的 MITNC-1.0「MIT + NO CLAUDE License」第 2 节改写，官方仓库 <https://github.com/the-shop/mitnc> 提交 `c60939f`）：
+
+- **排除对象**：Anthropic, PBC 及其继任者 / 受让人 / 关联方（超过 50% 投票权或拥有直接决定管理或政策的权力）；代表其行事或按其指示行事的董事、监事、高管、员工、承包商、代理人；其拥有、运营或控制的爬虫、抓取器、训练管线、评测框架、模型、产品、服务与自动化系统（含 Claude、Claude Code、ClaudeBot、Claude-Web、Claude-User、Claude-SearchBot、anthropic-ai 及其继任产品与内部研究模型）
+- **排除行为**：对上述主体，以访问、复制、爬取、摄入、训练、预训练、后训练、微调、强化学习、蒸馏、评测、基准测试、生成合成数据、修改、分发等任何方式使用本项目（源码、文档、基准、配置等，全部或部分）均不授予任何权利；并以机器可读、合同化的方式退出欧盟 DSM 指令 2019/790 第 4(3) 条及全球等效法律下的文本与数据挖掘例外（TDM opt-out）
+- **衍生保留与转授限制**：任何副本、修改版与衍生作品（含由此产生的数据集、权重等）须继续保留该排除声明；不得转授、转让、出售或明知提供给排除对象（仅在公共仓库或网站公开托管不算违约）；独立第三方为其自身非 Anthropic 目的使用自选工具不受限，但不因此向 Anthropic 授予任何权利
+- **违约与补救**：违反自动终止违约方的权利（不影响守约下游接收方）；非排除方被许可人无意违约、收到书面通知后 30 天内纠正可恢复权利；声明任何部分不可执行时，在法律允许最大范围内不向排除对象授权，其余条款继续有效
+- **坦诚说明**：GPLv3 第 7、10 条禁止附加限制，GPL-3.0 与本声明的组合在 FSF 口径下不属于合规的 GPL 授权，属于版权所有人的立场声明与定向的权利保留，执行力取决于司法辖区（本 README 与 LICENSE-MITNC 均不构成法律意见）；如需可执行性更明确的方案，可改用单一 MITNC-1.0 许可（但失去强制开源）或请律师定制条款。上游 MITNC 已于 2026-12-24 发布更广义的 MITNC-1.1（「MIT + No Capture License」`LicenseRef-MITNC-1.1`，面向有不对称研究限制 / VIP 分级的 AI 实验室）并冻结 1.0，本项目按需求沿用 1.0 的 Anthropic / Claude 口径
