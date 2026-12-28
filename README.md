@@ -277,7 +277,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 七、开源协议
 
-本项目采用 **GNU General Public License v3.0（GPL-3.0）**，全文见 [LICENSE](LICENSE)；适用对象为仓库内全部源码与文档（Android App `app/`、`tools/` 脚本、`previews/`、本 README、更新日志），以及同一项目的桌面端 `ChunLeiFM-PC/`（对外发布时同样适用 GPL-3.0）。
+本项目采用 **GNU General Public License v3.0（GPL-3.0，仅第 3 版）**，版权所有人：Nya（Copyright © 2026 Nya · QQ 2512246855）。协议全文见 [LICENSE](LICENSE)（GPL-3.0 官方原文）；适用对象为仓库内全部源码与文档（Android App `app/`、`tools/` 脚本、`previews/`、本 README、更新日志），以及同一项目的桌面端 `ChunLeiFM-PC/`（对外发布时同样适用 GPL-3.0）。
 
 - **可以使用与修改**：任何人都可以自由使用、修改、再分发本项目，**商用同样不需要另行取得作者授权**；
 - **分发衍生软件必须开源**：只要对外分发（发布修改版 / 二次打包 / 集成进自有软件 / 上架应用商店 / 预装分发等），衍生软件**必须同样以 GPL-3.0 开源**，向接收者提供完整对应源码（含你对本项目的修改），并保留原始版权声明与许可声明、不得附加限制开源义务的附加条款；
