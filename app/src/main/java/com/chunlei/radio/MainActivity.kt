@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,6 +19,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -102,15 +104,20 @@ import com.chunlei.radio.ui.M3uImportSheet
 import com.chunlei.radio.ui.ManagePage
 import com.chunlei.radio.ui.PresetSheet
 import com.chunlei.radio.ui.RecordingsPage
+import com.chunlei.radio.ui.TvPage
+import com.chunlei.radio.ui.TvPlayerScreen
 import com.chunlei.radio.ui.rememberLiveSpectrum
 import com.chunlei.radio.ui.hardShadowLayer
 import com.chunlei.radio.vm.Playback
 import com.chunlei.radio.vm.RadioViewModel
+import com.chunlei.radio.vm.TvViewModel
+import com.chunlei.radio.data.TvApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
 class MainActivity : ComponentActivity() {
     private val vm: RadioViewModel by viewModels()
+    private val tvVm: TvViewModel by viewModels()
 
     override fun onStop() {
         super.onStop()
@@ -152,7 +159,7 @@ class MainActivity : ComponentActivity() {
                 val spectrum = rememberLiveSpectrum(active = spectrumActive)
                 CompositionLocalProvider(LocalAppTheme provides theme, LocalSpectrum provides spectrum) {
                     ProgramClock.Ticker() // 30s 节拍刷新今天/当前分钟：列表节目过期/跨午夜显示自动重组
-                    AppRoot(vm)
+                    AppRoot(vm, tvVm)
                 }
             }
         }
@@ -179,8 +186,9 @@ private sealed interface Sheet {
 }
 
 @Composable
-fun AppRoot(vm: RadioViewModel) {
+fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
+    val tvState by tvVm.ui.collectAsStateWithLifecycle()
     val theme = remember(state.theme) { AppThemes.of(state.theme) }
 
     // 数据未就绪：只组合最轻的启动页（不做任何列表派生 / 权限注册 / 滚动恢复），首帧最快出
@@ -222,6 +230,11 @@ fun AppRoot(vm: RadioViewModel) {
     var toast by remember { mutableStateOf<String?>(null) }
     // 电台批量多选（首页/全部/收藏/自定义/已隐藏/回收站共用；切换标签页或返回时退出）
     val batch = remember { BatchState() }
+    // 电视直播正在播放的频道（非空时全屏覆盖显示电视播放页）；以及是否从车机模式进入播放（决定播放页方向与底层界面）
+    var tvPlay by remember { mutableStateOf<TvApi.TvChannel?>(null) }
+    var tvPlayInCar by remember { mutableStateOf(false) }
+    // 关闭播放页后若因设备仍横持而自动进入车机模式，则让车机界面直接落在「电视」页（而不是首页）
+    var carLandingTab by remember { mutableStateOf("local") }
 
     // 状态栏 / 导航栏图标明暗随主题
     LaunchedEffect(theme.id) {
@@ -374,8 +387,15 @@ fun AppRoot(vm: RadioViewModel) {
         }
     }
 
-    // 返回键：先关弹层（同时清行菜单候选队列），再退出批量多选，最后回「本地」标签
-    BackHandler(enabled = sheet != null || batch.active || tab != "local") {
+    // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
+    val cfg = LocalConfiguration.current
+    val baseCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
+    // 电视播放页打开时：从手机端进入的（tvPlayInCar=false）不切车机 UI（全屏横屏留在播放页）；
+    // 从车机模式进入的保持车机界面在播放页下方（关闭播放页后回到车机「电视」页）
+    val isCar = if (tvPlay != null) (tvPlayInCar && baseCar) else baseCar
+
+    // 返回键：先关弹层（同时清行菜单候选队列），再退出批量多选，最后回「本地」标签（车机模式由 CarModeRoot 自己接管，不在此处理）
+    BackHandler(enabled = !isCar && tvPlay == null && (sheet != null || batch.active || tab != "local")) {
         when {
             sheet != null -> {
                 vm.clearRowMenuHint()
@@ -394,11 +414,17 @@ fun AppRoot(vm: RadioViewModel) {
         if (!state.recEnabled && tab == "recordings") tab = "local"
     }
 
-    // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
-    val cfg = LocalConfiguration.current
-    val isCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
-    // 批量多选只用于手机端列表；旋转/投屏切入车机时退出，避免选择条不显示而状态残留
-    LaunchedEffect(isCar) { if (isCar) batch.exit() }
+    // 批量多选只用于手机端列表；旋转/投屏切入车机时退出，避免选择条不显示而状态残留；离开车机后复位「落在车机哪一页」标记
+    LaunchedEffect(isCar) {
+        if (isCar) batch.exit() else carLandingTab = "local"
+    }
+
+    // 播放页未打开时确保屏幕方向为系统默认（防进程重建/异常退出后残留 PORTRAIT/LANDSCAPE 锁定）
+    LaunchedEffect(tvPlay) {
+        if (tvPlay == null) {
+            runCatching { (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (isCar) {
@@ -406,6 +432,14 @@ fun AppRoot(vm: RadioViewModel) {
                 vm = vm, state = state, theme = theme, groups = localGroups,
                 recentList = recentList, favList = favList, customList = customList,
                 provNameMap = provNameMap,
+                initialTab = carLandingTab,
+                tvState = tvState, tvVm = tvVm,
+                onPlayTv = { ch ->
+                    if (state.playback != Playback.IDLE) vm.stopPlayback()
+                    tvPlayInCar = true
+                    tvPlay = ch
+                },
+                onTvToast = { toast = it },
                 onMore = { sheet = Sheet.Action(it) },
                 onEditFreq = { sheet = Sheet.Freq(it) },
                 onOpenDead = { sheet = Sheet.Dead },
@@ -477,6 +511,18 @@ fun AppRoot(vm: RadioViewModel) {
                         "custom" -> CustomPage(
                             theme = theme, state = state, vm = vm, batch = batch, list = customList,
                             onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
+                        )
+                        "tv" -> TvPage(
+                            theme = theme, state = tvState, vm = tvVm,
+                            onPlay = { ch ->
+                                // 电视开始播放时停掉电台（避免两路声音叠加）
+                                if (state.playback != Playback.IDLE) vm.stopPlayback()
+                                tvPlayInCar = false
+                                carLandingTab = "local"
+                                tvPlay = ch
+                            },
+                            onToast = { toast = it },
+                            modifier = Modifier.fillMaxSize(),
                         )
                         "recordings" -> RecordingsPage(
                             theme = theme, state = state, vm = vm, modifier = Modifier.fillMaxSize(),
@@ -667,6 +713,41 @@ fun AppRoot(vm: RadioViewModel) {
                     )
                     null -> Unit
                 }
+            }
+        }
+
+        // ======================= 电视播放页（全屏覆盖） =======================
+        val tvCurrent = tvPlay
+        // 关闭播放页：清 toast；手机端在横屏全屏时关闭 → 解锁方向后若设备仍横持会自动进车机模式，让车机界面落在「电视」页
+        fun closeTvPlayer() {
+            val closedLandscapePhone = !tvPlayInCar && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
+            if (closedLandscapePhone) carLandingTab = "tv"
+            tvPlay = null
+            tvPlayInCar = false
+            toast = null
+        }
+        if (tvCurrent != null) {
+            if (tvPlayInCar) {
+                // 车机模式进入：沿用 CarModeRoot 的 960x540 设计基准等比缩放密度，控件大小与车机界面一致
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val base = LocalDensity.current
+                    val k = minOf(maxWidth / 960.dp, maxHeight / 540.dp).coerceIn(0.62f, 2.4f)
+                    CompositionLocalProvider(LocalDensity provides Density(base.density * k, base.fontScale)) {
+                        TvPlayerScreen(
+                            theme = theme, state = tvState, vm = tvVm, start = tvCurrent,
+                            onClose = { closeTvPlayer() },
+                            onToast = { toast = it },
+                            inCarMode = true,
+                        )
+                    }
+                }
+            } else {
+                TvPlayerScreen(
+                    theme = theme, state = tvState, vm = tvVm, start = tvCurrent,
+                    onClose = { closeTvPlayer() },
+                    onToast = { toast = it },
+                    inCarMode = false,
+                )
             }
         }
 

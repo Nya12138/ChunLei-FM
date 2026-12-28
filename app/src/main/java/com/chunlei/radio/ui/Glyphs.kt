@@ -19,7 +19,7 @@ import androidx.compose.ui.unit.dp
 enum class GlyphKind {
     PIN, GRID, HEART, PLUS, SLIDERS, SEARCH, CLOSE, CHECK, TRASH, EDIT, COPY, REFRESH,
     PLAY, PAUSE, PREV, NEXT, MORE, BOOKMARK, WAVE, EYE_OFF, BAN, GLOBE,
-    REC, STOP, SHARE,
+    REC, STOP, SHARE, TV,
 }
 
 @Composable
@@ -167,6 +167,14 @@ fun Glyph(
                 ln(3.6f, 12f, 20.4f, 12f)
                 ln(5.3f, 7.8f, 18.7f, 7.8f)
                 ln(5.3f, 16.2f, 18.7f, 16.2f)
+            }
+            GlyphKind.TV -> {
+                // 电视：屏幕 + 底座 + 天线
+                rr(3.2f, 6.2f, 17.6f, 11.2f, 2.4f)
+                ln(8.6f, 20.2f, 15.4f, 20.2f)
+                ln(12f, 17.4f, 12f, 20.2f)
+                ln(8.2f, 8.6f, 4.6f, 5f)
+                ln(15.8f, 8.6f, 19.4f, 5f)
             }
             GlyphKind.REC -> {
                 // 录制：圆环 + 实心圆点（filled 时圆点放大）

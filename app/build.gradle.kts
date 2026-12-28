@@ -12,8 +12,8 @@ android {
         applicationId = "com.chunlei.radio"
         minSdk = 24
         targetSdk = 35
-        versionCode = 72
-        versionName = "1.27.1"
+        versionCode = 73
+        versionName = "1.28.0"
         vectorDrawables { useSupportLibrary = true }
     }
 
@@ -71,4 +71,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-hls:1.5.1")
     implementation("androidx.media3:media3-session:1.5.1")
     testImplementation("junit:junit:4.13.2")
+    // JVM 单测可用真实 org.json 实现（android.jar 的 org.json 是抛异常的桩，供解析缓存/取流响应纯函数单测）
+    testImplementation("org.json:json:20240303")
 }

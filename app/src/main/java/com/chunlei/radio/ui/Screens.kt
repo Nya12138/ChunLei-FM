@@ -1559,6 +1559,7 @@ private val NAV_ITEMS = listOf(
     NavItem("global", "全球", GlyphKind.GLOBE),
     NavItem("fav", "收藏", GlyphKind.HEART),
     NavItem("custom", "自定义", GlyphKind.PLUS),
+    NavItem("tv", "电视", GlyphKind.TV),
     NavItem("recordings", "录音", GlyphKind.REC),
     NavItem("manage", "管理", GlyphKind.SLIDERS),
 )
