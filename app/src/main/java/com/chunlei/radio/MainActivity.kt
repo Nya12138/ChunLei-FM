@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
-import android.content.pm.ActivityInfo
-import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,7 +17,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
@@ -41,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
@@ -96,6 +94,7 @@ import com.chunlei.radio.ui.EqSheet
 import com.chunlei.radio.ui.IconEditorSheet
 import com.chunlei.radio.ui.LinesSheet
 import com.chunlei.radio.ui.HomeChipsSheet
+import com.chunlei.radio.ui.GroupPickSheet
 import com.chunlei.radio.ui.HomePage
 import com.chunlei.radio.ui.ImportSheet
 import com.chunlei.radio.ui.LocalGroups
@@ -104,20 +103,18 @@ import com.chunlei.radio.ui.M3uImportSheet
 import com.chunlei.radio.ui.ManagePage
 import com.chunlei.radio.ui.PresetSheet
 import com.chunlei.radio.ui.RecordingsPage
-import com.chunlei.radio.ui.TvPage
-import com.chunlei.radio.ui.TvPlayerScreen
 import com.chunlei.radio.ui.rememberLiveSpectrum
 import com.chunlei.radio.ui.hardShadowLayer
 import com.chunlei.radio.vm.Playback
 import com.chunlei.radio.vm.RadioViewModel
-import com.chunlei.radio.vm.TvViewModel
-import com.chunlei.radio.data.TvApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val vm: RadioViewModel by viewModels()
-    private val tvVm: TvViewModel by viewModels()
 
     override fun onStop() {
         super.onStop()
@@ -159,7 +156,7 @@ class MainActivity : ComponentActivity() {
                 val spectrum = rememberLiveSpectrum(active = spectrumActive)
                 CompositionLocalProvider(LocalAppTheme provides theme, LocalSpectrum provides spectrum) {
                     ProgramClock.Ticker() // 30s 节拍刷新今天/当前分钟：列表节目过期/跨午夜显示自动重组
-                    AppRoot(vm, tvVm)
+                    AppRoot(vm)
                 }
             }
         }
@@ -183,12 +180,12 @@ private sealed interface Sheet {
     data class Lines(val st: Station) : Sheet
     data class Icon(val st: Station) : Sheet
     data class Epg(val st: Station) : Sheet
+    data class GroupPick(val st: Station) : Sheet
 }
 
 @Composable
-fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
+fun AppRoot(vm: RadioViewModel) {
     val state by vm.ui.collectAsStateWithLifecycle()
-    val tvState by tvVm.ui.collectAsStateWithLifecycle()
     val theme = remember(state.theme) { AppThemes.of(state.theme) }
 
     // 数据未就绪：只组合最轻的启动页（不做任何列表派生 / 权限注册 / 滚动恢复），首帧最快出
@@ -230,11 +227,6 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
     var toast by remember { mutableStateOf<String?>(null) }
     // 电台批量多选（首页/全部/收藏/自定义/已隐藏/回收站共用；切换标签页或返回时退出）
     val batch = remember { BatchState() }
-    // 电视直播正在播放的频道（非空时全屏覆盖显示电视播放页）；以及是否从车机模式进入播放（决定播放页方向与底层界面）
-    var tvPlay by remember { mutableStateOf<TvApi.TvChannel?>(null) }
-    var tvPlayInCar by remember { mutableStateOf(false) }
-    // 关闭播放页后若因设备仍横持而自动进入车机模式，则让车机界面直接落在「电视」页（而不是首页）
-    var carLandingTab by remember { mutableStateOf("local") }
 
     // 状态栏 / 导航栏图标明暗随主题
     LaunchedEffect(theme.id) {
@@ -279,6 +271,42 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
             }
         }
     }
+    // 导出备份为 .json 文件（系统「另存为」，CreateDocument → 返回 Uri 后写入导出内容；取消则不写）
+    var pendingBackupText by remember { mutableStateOf<String?>(null) }
+    val backupExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = pendingBackupText
+        pendingBackupText = null
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write((text ?: vm.exportJson()).toByteArray(Charsets.UTF_8))
+                    out.flush()
+                } ?: error("no output stream")
+            }.isSuccess
+            toast = if (ok) "已导出备份文件：${displayNameOf(context, uri)}" else "导出文件失败，请重试或改用「复制全部」"
+        }
+    }
+    // 从 .json 文件导入备份：后台读内容后交给导入弹层，由用户点「确认导入」生效
+    var backupPicked by remember { mutableStateOf<String?>(null) }
+    var backupPickTick by remember { mutableIntStateOf(0) }
+    val appScope = rememberCoroutineScope()
+    val backupImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            // 读文件可能较慢（云盘/SAF provider），放到 IO 线程，读完再填输入框
+            appScope.launch {
+                val text = withContext(Dispatchers.IO) { readPickedText(context, uri) }
+                if (text.isNullOrBlank()) {
+                    toast = "读取备份文件失败（文件为空、过大或不是文本）"
+                } else {
+                    backupPicked = text
+                    backupPickTick += 1
+                    toast = "已读取备份文件，点「确认导入」生效"
+                }
+            }
+        }
+    }
+    // 关闭导入弹层（点遮罩/返回键等任何路径）时清掉已读取的文件内容，下次打开不残留
+    LaunchedEffect(sheet) { if (sheet !is Sheet.Import) backupPicked = null }
     val ensureNotificationPermission: () -> Unit = {
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -390,12 +418,10 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
     // 车机模式：横屏且宽度 >= 600dp（平板/车机大屏）自动进入
     val cfg = LocalConfiguration.current
     val baseCar = cfg.screenWidthDp >= 600 && cfg.screenWidthDp > cfg.screenHeightDp
-    // 电视播放页打开时：从手机端进入的（tvPlayInCar=false）不切车机 UI（全屏横屏留在播放页）；
-    // 从车机模式进入的保持车机界面在播放页下方（关闭播放页后回到车机「电视」页）
-    val isCar = if (tvPlay != null) (tvPlayInCar && baseCar) else baseCar
+    val isCar = baseCar
 
     // 返回键：先关弹层（同时清行菜单候选队列），再退出批量多选，最后回「本地」标签（车机模式由 CarModeRoot 自己接管，不在此处理）
-    BackHandler(enabled = !isCar && tvPlay == null && (sheet != null || batch.active || tab != "local")) {
+    BackHandler(enabled = !isCar && (sheet != null || batch.active || tab != "local")) {
         when {
             sheet != null -> {
                 vm.clearRowMenuHint()
@@ -406,6 +432,15 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
         }
     }
 
+    // 当前首页芯片是已删除/不存在的分组芯片时，回退到「全部本地」（并让落盘的位置一起纠正）
+    // 注意必须等 state.ready：首帧 groups 还是默认空列表，过早判断会把上次选中的分组芯片误清成「全部本地」
+    LaunchedEffect(state.groups, state.ready) {
+        if (!state.ready) return@LaunchedEffect
+        if (com.chunlei.radio.data.HomeChips.isGroupKey(homeChip) &&
+            state.groups.none { com.chunlei.radio.data.HomeChips.groupKey(it.id) == homeChip }
+        ) homeChip = "all"
+    }
+
     // 切换标签页时退出批量多选（避免把上一页的选中项带到另一页）
     LaunchedEffect(tab) { batch.exit() }
 
@@ -414,17 +449,8 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
         if (!state.recEnabled && tab == "recordings") tab = "local"
     }
 
-    // 批量多选只用于手机端列表；旋转/投屏切入车机时退出，避免选择条不显示而状态残留；离开车机后复位「落在车机哪一页」标记
-    LaunchedEffect(isCar) {
-        if (isCar) batch.exit() else carLandingTab = "local"
-    }
-
-    // 播放页未打开时确保屏幕方向为系统默认（防进程重建/异常退出后残留 PORTRAIT/LANDSCAPE 锁定）
-    LaunchedEffect(tvPlay) {
-        if (tvPlay == null) {
-            runCatching { (context as? Activity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
-        }
-    }
+    // 批量多选只用于手机端列表；旋转/投屏切入车机时退出，避免选择条不显示而状态残留
+    LaunchedEffect(isCar) { if (isCar) batch.exit() }
 
     Box(Modifier.fillMaxSize()) {
         if (isCar) {
@@ -432,14 +458,6 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
                 vm = vm, state = state, theme = theme, groups = localGroups,
                 recentList = recentList, favList = favList, customList = customList,
                 provNameMap = provNameMap,
-                initialTab = carLandingTab,
-                tvState = tvState, tvVm = tvVm,
-                onPlayTv = { ch ->
-                    if (state.playback != Playback.IDLE) vm.stopPlayback()
-                    tvPlayInCar = true
-                    tvPlay = ch
-                },
-                onTvToast = { toast = it },
                 onMore = { sheet = Sheet.Action(it) },
                 onEditFreq = { sheet = Sheet.Freq(it) },
                 onOpenDead = { sheet = Sheet.Dead },
@@ -511,18 +529,6 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
                         "custom" -> CustomPage(
                             theme = theme, state = state, vm = vm, batch = batch, list = customList,
                             onMore = { sheet = Sheet.Action(it) }, modifier = Modifier.fillMaxSize(),
-                        )
-                        "tv" -> TvPage(
-                            theme = theme, state = tvState, vm = tvVm,
-                            onPlay = { ch ->
-                                // 电视开始播放时停掉电台（避免两路声音叠加）
-                                if (state.playback != Playback.IDLE) vm.stopPlayback()
-                                tvPlayInCar = false
-                                carLandingTab = "local"
-                                tvPlay = ch
-                            },
-                            onToast = { toast = it },
-                            modifier = Modifier.fillMaxSize(),
                         )
                         "recordings" -> RecordingsPage(
                             theme = theme, state = state, vm = vm, modifier = Modifier.fillMaxSize(),
@@ -647,20 +653,41 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
                         onLines = { vm.clearRowMenuHint(); sheet = Sheet.Lines(it) },
                         onIcon = { vm.clearRowMenuHint(); sheet = Sheet.Icon(it) },
                         onEpg = { vm.clearRowMenuHint(); sheet = Sheet.Epg(it) },
+                        onGroup = { vm.clearRowMenuHint(); sheet = Sheet.GroupPick(it) },
                     )
                     is Sheet.Editor -> EditorSheet(theme, vm, state, s.target, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Preset -> PresetSheet(theme, vm, state, s.st, onDismiss = { sheet = null })
                     is Sheet.Freq -> FreqSheet(theme, vm, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Dead -> DeadSheet(theme, vm, state, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.HomeChipsEdit -> HomeChipsSheet(theme, vm, state, onDismiss = { sheet = null })
-                    Sheet.Export -> ExportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onCopy = { clipboard.setText(AnnotatedString(it)) })
-                    Sheet.Import -> ImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onPaste = { clipboard.getText()?.text })
+                    Sheet.Export -> ExportSheet(
+                        theme, vm, onDismiss = { sheet = null }, onToast = { toast = it }, onCopy = { clipboard.setText(AnnotatedString(it)) },
+                        onExportFile = {
+                            pendingBackupText = vm.exportJson()
+                            runCatching { backupExportLauncher.launch(backupDefaultFileName()) }.onFailure {
+                                pendingBackupText = null
+                                toast = "无法打开文件保存界面，请改用「复制全部」"
+                            }
+                        },
+                    )
+                    Sheet.Import -> ImportSheet(
+                        theme, vm,
+                        onDismiss = { sheet = null; backupPicked = null },
+                        onToast = { toast = it },
+                        onPaste = { clipboard.getText()?.text },
+                        pickedText = backupPicked,
+                        pickedSeq = backupPickTick,
+                        onPickFile = {
+                            runCatching { backupImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }.onFailure { toast = "没有可用的文件选择器" }
+                        },
+                    )
                     Sheet.ImportM3u -> M3uImportSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Bluetooth -> BluetoothSyncSheet(theme, vm, onDismiss = { sheet = null }, onToast = { toast = it })
                     Sheet.Eq -> EqSheet(theme, state, vm, onDismiss = { sheet = null })
                     is Sheet.Lines -> LinesSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Icon -> IconEditorSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Epg -> EpgSheet(theme, state, s.st, onDismiss = { sheet = null })
+                    is Sheet.GroupPick -> GroupPickSheet(theme, vm, state, s.st, onDismiss = { vm.clearRowMenuHint(); sheet = null })
                     is Sheet.BatchConfirm -> {
                         val ids = s.ids
                         val title: String
@@ -716,41 +743,6 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
             }
         }
 
-        // ======================= 电视播放页（全屏覆盖） =======================
-        val tvCurrent = tvPlay
-        // 关闭播放页：清 toast；手机端在横屏全屏时关闭 → 解锁方向后若设备仍横持会自动进车机模式，让车机界面落在「电视」页
-        fun closeTvPlayer() {
-            val closedLandscapePhone = !tvPlayInCar && cfg.orientation == Configuration.ORIENTATION_LANDSCAPE
-            if (closedLandscapePhone) carLandingTab = "tv"
-            tvPlay = null
-            tvPlayInCar = false
-            toast = null
-        }
-        if (tvCurrent != null) {
-            if (tvPlayInCar) {
-                // 车机模式进入：沿用 CarModeRoot 的 960x540 设计基准等比缩放密度，控件大小与车机界面一致
-                BoxWithConstraints(Modifier.fillMaxSize()) {
-                    val base = LocalDensity.current
-                    val k = minOf(maxWidth / 960.dp, maxHeight / 540.dp).coerceIn(0.62f, 2.4f)
-                    CompositionLocalProvider(LocalDensity provides Density(base.density * k, base.fontScale)) {
-                        TvPlayerScreen(
-                            theme = theme, state = tvState, vm = tvVm, start = tvCurrent,
-                            onClose = { closeTvPlayer() },
-                            onToast = { toast = it },
-                            inCarMode = true,
-                        )
-                    }
-                }
-            } else {
-                TvPlayerScreen(
-                    theme = theme, state = tvState, vm = tvVm, start = tvCurrent,
-                    onClose = { closeTvPlayer() },
-                    onToast = { toast = it },
-                    inCarMode = false,
-                )
-            }
-        }
-
         // ======================= Toast =======================
         val tmsg = toast
         if (tmsg != null) {
@@ -785,3 +777,35 @@ fun AppRoot(vm: RadioViewModel, tvVm: TvViewModel) {
         }
     }
 }
+
+/** 导出备份默认文件名：chunlei-backup-YYYYMMDD-HHmm.json */
+private fun backupDefaultFileName(): String =
+    "chunlei-backup-" + java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date()) + ".json"
+
+/** 读取系统文件选择返回的 Uri 文本（最多 [maxBytes]，超限/失败返回 null） */
+private fun readPickedText(context: android.content.Context, uri: android.net.Uri, maxBytes: Int = 2 * 1024 * 1024): String? = runCatching {
+    context.contentResolver.openInputStream(uri)?.use { ins ->
+        val bos = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        var overflow = false
+        while (true) {
+            val n = ins.read(buf)
+            if (n < 0) break
+            if (total + n > maxBytes) {
+                overflow = true
+                break
+            }
+            total += n
+            bos.write(buf, 0, n)
+        }
+        if (overflow) null else String(bos.toByteArray(), Charsets.UTF_8)
+    }
+}.getOrNull()
+
+/** 查询导出 Uri 的显示文件名（失败退回路径尾段） */
+private fun displayNameOf(context: android.content.Context, uri: android.net.Uri): String = runCatching {
+    context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+        if (c.moveToFirst()) c.getString(0) else null
+    }
+}.getOrNull()?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment.orEmpty()

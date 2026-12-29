@@ -80,12 +80,9 @@ import androidx.compose.ui.window.PopupProperties
 import com.chunlei.radio.data.Cats
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
-import com.chunlei.radio.data.TvApi
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.vm.Playback
 import com.chunlei.radio.vm.RadioViewModel
-import com.chunlei.radio.vm.TvUiState
-import com.chunlei.radio.vm.TvViewModel
 import com.chunlei.radio.vm.UiState
 import kotlin.math.abs
 import kotlin.math.sin
@@ -96,7 +93,6 @@ private val CAR_TABS = listOf(
     "global" to "全球",
     "fav" to "收藏",
     "custom" to "自定义",
-    "tv" to "电视",
     "recordings" to "录音",
     "manage" to "管理",
 )
@@ -104,7 +100,7 @@ private val CAR_TABS = listOf(
 /**
  * 车机模式：横屏大屏 UI。
  *   首页 = 播放页（左：台名 + 大频谱；右：本地电台方块 + 最近/收藏 方块；底：整条播放控制）
- *   其余七页 = 左侧竖排导航 + 列表 + 底部常驻迷你播放条（含「电视」直播页，复用手机端 TvPage；点频道进入电视播放页）
+ *   其余页 = 左侧竖排导航 + 列表 + 底部常驻迷你播放条
  * 四套主题（墨夜 / 柔光玻璃 / 潮纸 / 光环）共用同一结构，差异由 AppTheme 字段驱动。
  */
 @Composable
@@ -117,9 +113,6 @@ fun CarModeRoot(
     favList: List<Station>,
     customList: List<Station>,
     provNameMap: Map<String, String>,
-    tvState: TvUiState,
-    tvVm: TvViewModel,
-    onPlayTv: (TvApi.TvChannel) -> Unit,
     initialTab: String = "local",
     onMore: (Station) -> Unit,
     onEditFreq: (Station) -> Unit,
@@ -136,7 +129,6 @@ fun CarModeRoot(
     onOpenEq: () -> Unit = {},
     onOpenEpg: (Station) -> Unit = {},
     onPickFile: () -> Unit = {},
-    onTvToast: (String) -> Unit = {},
 ) {
     var tab by rememberSaveable { mutableStateOf(initialTab) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -202,13 +194,6 @@ fun CarModeRoot(
                                         }
                                         "fav" -> CarFavPage(vm, state, theme, favList, provNameMap, onMore)
                                         "custom" -> CarCustomPage(vm, state, theme, customList, provNameMap, onAddCustom, onMore)
-                                        "tv" -> TvPage(
-                                            theme = theme, state = tvState, vm = tvVm,
-                                            onPlay = onPlayTv,
-                                            onToast = onTvToast,
-                                            modifier = Modifier.fillMaxSize(),
-                                            bottomPadding = 10.dp,
-                                        )
                                         "recordings" -> Box(Modifier.fillMaxSize()) {
                                             RecordingsPage(
                                                 theme = theme, state = state, vm = vm,

@@ -23,6 +23,7 @@ object StreamProbe {
             path.endsWith(".m3u") -> MimeTypes.APPLICATION_M3U8
             path.endsWith(".mp3") -> MimeTypes.AUDIO_MPEG
             path.endsWith(".aac") -> MimeTypes.AUDIO_AAC
+            path.endsWith(".m4a") -> MimeTypes.AUDIO_AAC
             path.endsWith(".flac") -> MimeTypes.AUDIO_FLAC
             path.endsWith(".ogg") || path.endsWith(".oga") -> MimeTypes.AUDIO_OGG
             path.endsWith(".opus") -> MimeTypes.AUDIO_OPUS

@@ -38,6 +38,18 @@ data class Station(
 
 data class CityCoord(val name: String, val lon: Double, val lat: Double)
 
+/** 自定义分组电台：首页「分组」芯片显示该组内电台（成员可为任意目录台/自定义台，按加入顺序） */
+data class StationGroup(
+    val id: String,
+    val name: String,
+    /** 成员电台 id（按加入顺序；显示时只取当前可见电台） */
+    val ids: List<String> = emptyList(),
+)
+
+/** 按分组内保存的顺序取当前可见电台（隐藏/回收站/已不存在的 id 自动跳过） */
+fun StationGroup.visibleStations(visibleById: Map<String, Station>): List<Station> =
+    ids.mapNotNull { visibleById[it] }
+
 data class Province(
     val id: String,
     val name: String,
@@ -115,6 +127,14 @@ data class SavedUi(
 
 /** 首页电台上的一组筛选（用户可自定义显示哪些芯片） */
 object HomeChips {
+    /** 自定义分组芯片 key 前缀：grp:{groupId}（名称运行时取自分组本身，不在固定表里） */
+    const val GROUP_PREFIX = "grp:"
+    fun groupKey(groupId: String): String = GROUP_PREFIX + groupId
+    fun isGroupKey(key: String): Boolean = key.startsWith(GROUP_PREFIX)
+    /** 清理已不存在的分组芯片 key（分组被删除/旧备份里残留时过滤） */
+    fun pruneGroupKeys(keys: List<String>, groups: List<StationGroup>): List<String> =
+        keys.filter { k -> !isGroupKey(k) || groups.any { groupKey(it.id) == k } }
+
     /** 固定集合外的可选分类 */
     val optional: List<Pair<String, String>> = linkedMapOf(
         "prov" to "本省",

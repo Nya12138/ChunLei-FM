@@ -55,8 +55,11 @@ import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
 import com.chunlei.radio.data.StationIcon
 import com.chunlei.radio.data.StreamProbe
+import com.chunlei.radio.data.PlaylistResolver
+import com.chunlei.radio.data.PlaylistResolver.PlaylistTrack
 import com.chunlei.radio.data.StationFmt
 import com.chunlei.radio.data.Station
+import com.chunlei.radio.data.StationGroup
 import com.chunlei.radio.data.StreamStore
 import com.chunlei.radio.data.StreamSync
 import com.chunlei.radio.data.WorldGeo
@@ -160,6 +163,8 @@ data class UiState(
     val dead: Map<String, DeadInfo> = emptyMap(),
     val deadIgnored: Set<String> = emptySet(),
     val custom: List<Station> = emptyList(),
+    /** 自定义分组电台（首页分组芯片） */
+    val groups: List<StationGroup> = emptyList(),
     val current: Station? = null,
     val playback: Playback = Playback.IDLE,
     val playbackNote: String = "",
@@ -413,6 +418,17 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             var epgForce = force // 仅首轮强制刷新（跳过 TTL），后续循环走缓存
             while (isActive) {
                 if (activeIdForEpg() != st.id) return@launch
+                // 播单电台：当前节目 = 当前曲目（不查云听 EPG、不写节目表；切曲时由播放流程直接刷新）
+                val plNow = playlist
+                if (plNow != null && plNow.stationId == st.id) {
+                    plNow.tracks.getOrNull(plNow.index)?.let { publishPlaylistTrackUi(plNow, it) }
+                    epgForce = false
+                    delay(
+                        if (appInBackground || _ui.value.playback == Playback.PAUSED || _ui.value.playback == Playback.IDLE) 300_000L
+                        else 30_000L
+                    )
+                    continue
+                }
                 val today = dayFmt.format(java.util.Date())
                 val days = try {
                     if (st.id.startsWith("xm-")) {
@@ -430,6 +446,17 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     emptyList()
                 }
                 if (mySeq != epgSeq || activeIdForEpg() != st.id) return@launch
+                // 联网取 EPG 期间播单已接管该台（播单缓存命中较快）：本轮 EPG 结果作废，避免把曲名/通知第二行覆盖成空
+                val plAfter = playlist
+                if (plAfter != null && plAfter.stationId == st.id) {
+                    plAfter.tracks.getOrNull(plAfter.index)?.let { publishPlaylistTrackUi(plAfter, it) }
+                    epgForce = false
+                    delay(
+                        if (appInBackground || _ui.value.playback == Playback.PAUSED || _ui.value.playback == Playback.IDLE) 300_000L
+                        else 30_000L
+                    )
+                    continue
+                }
                 val cal = java.util.Calendar.getInstance()
                 val mins = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
                 // 今天节目单按今天时刻直接匹配（不做午夜回看：00:30 时今天列表里 23:00–01:00 的是“今晚”那档，不是当前）
@@ -1261,6 +1288,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     dead = store.dead.toMap(),
                     deadIgnored = store.deadIgnored.toSet(),
                     custom = custom,
+                    groups = store.groups.map { StationGroup(it.id, it.name, it.ids.toList()) },
                     current = currentStation,
                     volume = store.volume,
                     lastScan = store.lastScan,
@@ -1386,12 +1414,18 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     watchdog?.cancel()
                     bufferWatch?.cancel()
                     resetRetry()
+                    playlistFailStreak = 0
                     runCatching { demoteFailedSourceOnReady() }
                     val playing = controller?.playWhenReady == true
                     _ui.update { it.copy(playback = if (playing) Playback.PLAYING else Playback.PAUSED) }
                 }
                 Player.STATE_ENDED -> {
-                    if (currentStation != null) tryNextCandidate("播放结束")
+                    val pl = playlist
+                    if (pl != null && currentStation != null && pl.stationId == currentStation?.id && pl.tracks.isNotEmpty()) {
+                        // 播单电台：一曲播完自动播下一首（越界循环）
+                        android.util.Log.e("PlaySrc", "playlist track ended, next=" + ((pl.index + 1) % pl.tracks.size))
+                        playPlaylistTrack(pl.index + 1)
+                    } else if (currentStation != null) tryNextCandidate("播放结束")
                 }
                 Player.STATE_IDLE -> {
                     // stop() 或尚未准备
@@ -1483,6 +1517,16 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     private var lastFailedStation: String? = null
 
     private fun tryNextCandidate(reason: String) {
+        // 播单电台：单曲失败（地址过期/网络抖动）不直接判整台失效，先跳下一首（连续失败超限再走常规兜底）
+        val plCur = playlist
+        if (plCur != null && plCur.stationId == currentStation?.id && plCur.tracks.size > 1) {
+            playlistFailStreak++
+            if (playlistFailStreak <= MAX_PLAYLIST_TRACK_FAILS) {
+                android.util.Log.e("PlaySrc", "playlist track failed(" + reason + "), skip next, streak=" + playlistFailStreak)
+                playPlaylistTrack(plCur.index + 1)
+                return
+            }
+        }
         if (candIdx in cands.indices) {
             lastFailedUrl = cands[candIdx]
             lastFailedStation = currentStation?.id
@@ -1598,6 +1642,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             applyPlayQueue(if (st.id in ids) ids else listOf(st.id) + ids, anchorId = st.id)
         }
         candToken++
+        playlist = null
+        playlistFailStreak = 0
         pendingMediaStation = null
         playRun++          // 作废上一台残留的 watchdog/arm 计时
         watchdog?.cancel()
@@ -1606,7 +1652,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         lastFailedStation = null
         // 没听过的台（不在最近记录里、从未同步过源）→ 播起来后自动获取全部源并测速，选最快源
         val unheard = st.id !in store.recent && st.id !in autoFetched && st.syncAt <= 0L &&
-            !st.id.startsWith("yt-") && !st.id.startsWith("xm-")
+            !st.id.startsWith("yt-") && !st.id.startsWith("xm-") &&
+            !PlaylistResolver.looksLikePlaylist(st.url)
         // 最近播放记录
         store.recent.remove(st.id)
         store.recent.add(0, st.id)
@@ -1701,6 +1748,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
+        // 播单电台（专辑 / 播客 RSS / 蜻蜓频道页链接）：解析成曲目播单后按顺序播放（一曲播完自动下一首）
+        if (PlaylistResolver.looksLikePlaylist(st.url)) {
+            playPlaylistStation(st)
+            return
+        }
         // 国内台：第一次播放时去 RoamDial 取一次链接并存本地（之后直接用本地/内置地址）
         if (!st.world && !st.id.startsWith("g-")) {
             val key = "cn:" + st.id
@@ -1789,6 +1841,72 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     private var candToken = 0
 
+    /** 播单电台会话（专辑 / 播客 RSS / 蜻蜓频道）：按曲目顺序播放，一曲播完自动下一首，播完循环 */
+    private class PlaylistSession(val stationId: String, val tracks: List<PlaylistTrack>, var index: Int)
+    private var playlist: PlaylistSession? = null
+    private var playlistFailStreak = 0
+    private val MAX_PLAYLIST_TRACK_FAILS = 3
+
+    /** 播单电台：解析链接 → 曲目列表（内存+磁盘缓存 6h）→ 从第一首开始播放；解析失败给出明确原因 */
+    private fun playPlaylistStation(st: Station) {
+        playRun++
+        watchdog?.cancel()
+        bufferWatch?.cancel()
+        _ui.update { it.copy(playback = Playback.LOADING, playbackNote = "正在解析播单…") }
+        viewModelScope.launch {
+            val token = ++candToken
+            val res = PlaylistResolver.resolve(application, st.url)
+            if (token != candToken || currentStation?.id != st.id) return@launch
+            if (_ui.value.playback == Playback.PAUSED) return@launch
+            if (res.tracks.isEmpty()) {
+                val why = res.error.ifBlank { "该链接无法解析为播单" }
+                // 与既有「无可用线路」失败分支一致：结束切台过渡声、恢复音量/频谱抑制、清看门狗与缓冲看门狗
+                watchdog?.cancel()
+                bufferWatch?.cancel()
+                tuneNoiseHold = false
+                holdMuted = false
+                switchTargetLoaded = false
+                AudioSpectrum.setMainTapSuppressed(false)
+                cancelVolumeRamp()
+                runCatching { controller?.volume = effectiveBaseVolume() }
+                _ui.update { it.copy(playback = Playback.ERROR, playbackNote = why) }
+                syncTuneNoise()
+                messages.tryEmit("无法播放「${st.name}」：$why")
+                return@launch
+            }
+            playlist = PlaylistSession(st.id, res.tracks, 0)
+            playlistFailStreak = 0
+            playPlaylistTrack(0)
+        }
+    }
+
+    /** 播放播单中的第 i 首（越界取模循环）；沿用现有候选线路 / 换台过渡 / 看门狗流程 */
+    private fun playPlaylistTrack(i: Int) {
+        val pl = playlist ?: return
+        val st = currentStation ?: return
+        if (pl.stationId != st.id || pl.tracks.isEmpty()) return
+        val n = pl.tracks.size
+        val idx = ((i % n) + n) % n
+        pl.index = idx
+        val trk = pl.tracks[idx]
+        cands = listOf(PlaylistResolver.playableUrl(trk))
+        candIdx = 0
+        publishPlaylistTrackUi(pl, trk)
+        playRun++
+        playCandidate(0)
+    }
+
+    /** 播单播放时刷新界面当前节目与通知第二行（曲名 + 第 i/n 首） */
+    private fun publishPlaylistTrackUi(pl: PlaylistSession, trk: PlaylistTrack) {
+        val title = trk.title.take(80)
+        val sub = "播单 ${pl.index + 1}/${pl.tracks.size}"
+        _ui.update { s ->
+            if (s.nowProgram == title && s.nowProgramTime == sub && s.nowProgStart == -1 && s.nowProgEnd == -1) s
+            else s.copy(nowProgram = title, nowProgramTime = sub, nowProgStart = -1, nowProgEnd = -1)
+        }
+        PlaybackService.updateProgramText("播单：$title · ${pl.index + 1}/${pl.tracks.size}")
+    }
+
     private fun playCandidate(i: Int) {
         val c = controller ?: return
         val st = currentStation ?: return
@@ -1802,7 +1920,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val token = ++candToken
         candIdx = i
         _ui.update { it.copy(playback = Playback.LOADING, playbackNote = if (i == 0) "" else "尝试备用线路 $i") }
-        val url = cands[i]
+        val plNow = playlist?.takeIf { it.stationId == st.id }
+        // 播单曲目：每次起播重新生成真实地址（蜻蜓等带时效签名的地址不缓存）
+        val url = if (plNow != null && i == 0 && plNow.index in plNow.tracks.indices) {
+            PlaylistResolver.playableUrl(plNow.tracks[plNow.index]).also { cands = listOf(it) }
+        } else cands[i]
         viewModelScope.launch {
             // 标准后缀立即返回；无扩展名直播流（如 /01、/320k）探测一次真实格式再起播
             val mime = StreamProbe.resolveMime(url)
@@ -1815,7 +1937,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
             if (token != candToken || currentStation?.id != st.id || candIdx != i) return@launch
             if (_ui.value.playback == Playback.PAUSED) return@launch // 期间用户暂停：不要自动续播
             val cc = controller ?: return@launch
-            val meta = buildMeta(st)
+            val meta = buildMeta(st, plNow?.tracks?.getOrNull(plNow.index)?.title)
             android.util.Log.e("PlaySrc", "play cand=" + i + "/" + cands.size + " mime=" + mime + " url=" + url.take(110))
             val item = MediaItem.Builder()
                 .setUri(url)
@@ -1884,10 +2006,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 播放项元数据：标题/副标题 + 通知与控制台需要的扩展字段（波段、频率、当前主题） */
-    private fun buildMeta(st: Station): MediaMetadata = MediaMetadata.Builder()
-        .setTitle(st.name)
-        .setArtist(artistOf(st))
+    /**
+     * 播放项元数据：标题/副标题 + 通知与控制台需要的扩展字段（波段、频率、当前主题）。
+     * 播单电台（[trackTitle] 非空）时标题用当前曲名、副标题用台名。
+     */
+    private fun buildMeta(st: Station, trackTitle: String? = null): MediaMetadata = MediaMetadata.Builder()
+        .setTitle(trackTitle?.trim()?.takeIf { it.isNotEmpty() } ?: st.name)
+        .setArtist(if (trackTitle.isNullOrBlank()) artistOf(st) else st.name)
         .apply {
             // 有台标的台：通知 / 原子岛 / 锁屏封面用台标；无台标回退主题波形封面
             val logoBytes = StationIcon.cachedArtworkBytes(st.name, st.id)
@@ -2015,6 +2140,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 去重后最多 16 条。
      */
     private suspend fun fetchMultiSources(st: Station): List<String> {
+        // 播单电台（专辑/播客 RSS/蜻蜓频道页）：链接本身是播单源而非直播流，禁止被“同步线路 / 重新获取源 / 自动选源”
+        // 按台名匹配成直播流并覆盖电台地址（会丢失播单链接）
+        if (PlaylistResolver.looksLikePlaylist(st.url)) return emptyList()
         val out = LinkedHashSet<String>()
         // 云听自有台（id = yt-{云听ID}）：直接按 ID 实时取流（默认主源优先）
         if (st.id.startsWith("yt-")) {
@@ -2143,6 +2271,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         lastFailedUrl = null
         lastFailedStation = null
         val target = station(st.id) ?: st
+        // 播单电台：当前曲目地址是每次起播实时生成的一次性签名/临时地址，绝不能写回电台主源（否则播单链接被覆盖丢失）
+        if (playlist?.stationId == st.id || PlaylistResolver.looksLikePlaylist(target.url)) return
         // 把失败源从候选列表里排除后再追加到末尾（确保真的降级，而不只是 distinct 保留原位）
         val others = target.candidates.filter { it != curUrl && it != failed }
         val alts = (others + failed).filter { it != curUrl && it.startsWith("http") }.distinct().take(16)
@@ -2261,6 +2391,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      */
     suspend fun refetchSources(st: Station): String {
         val target = station(st.id) ?: st
+        if (PlaylistResolver.looksLikePlaylist(target.url)) return "播单电台：播放时自动解析曲目，无需同步直播线路"
         val urls = fetchMultiSources(target)
         if (urls.isEmpty()) return "获取失败：未找到可用的源"
         val ranked = rankBySpeed(urls)
@@ -2736,8 +2867,11 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val c = controller ?: return
         val item = c.currentMediaItem ?: return
         val st = currentStation ?: return
+        val trkTitle = playlist?.takeIf { it.stationId == st.id }?.let { pl ->
+            pl.tracks.getOrNull(pl.index)?.title
+        }
         runCatching {
-            c.replaceMediaItem(c.currentMediaItemIndex, item.buildUpon().setMediaMetadata(buildMeta(st)).build())
+            c.replaceMediaItem(c.currentMediaItemIndex, item.buildUpon().setMediaMetadata(buildMeta(st, trkTitle)).build())
         }
     }
 
@@ -2967,6 +3101,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun stopPlayback() {
         if (isRecordingNow()) stopRecording() // 停止播放前先结束录制，保存已录内容
         candToken++
+        playlist = null
+        playlistFailStreak = 0
         watchdog?.cancel()
         bufferWatch?.cancel()
         epgJob?.cancel()
@@ -3481,8 +3617,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         setVolume(_ui.value.volume + delta)
     }
 
-    /** 探测单个地址（失效电台重新配置面板使用） */
-    suspend fun probeUrl(url: String): LinkProbe.ProbeResult = LinkProbe.check(url)
+    /** 探测单个地址（失效电台重新配置面板使用）；播单链接不做直播流探测，直接视为可解析 */
+    suspend fun probeUrl(url: String): LinkProbe.ProbeResult {
+        if (PlaylistResolver.looksLikePlaylist(url)) {
+            return LinkProbe.ProbeResult(ok = true, note = "播单链接（播放时自动解析曲目）")
+        }
+        return LinkProbe.check(url)
+    }
 
     /** 保存重新配置（失效电台面板 / 手动编辑）：自定义台写回自定义列表，内置台写本地覆盖，并恢复显示 */
     fun saveReconfigured(st: Station, name: String, url: String, cat: String, alts: List<String>, freq: String = st.freq) {
@@ -4011,10 +4152,13 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                 ?: line0.indexOf("https://").takeIf { it >= 0 } ?: -1
             if (iHttp < 0) continue
             var url = line0.substring(iHttp)
-            // 地址遇到空白 / 中文逗号 / 右括号即截断（防止行尾带说明）
-            val cut = url.indexOfFirst { it == ' ' || it == '\t' || it == '，' || it == '）' || it == ')' || it == '】' }
+            // 地址遇到空白 / 中文标点 / 括号 / 句末标点即截断（防止行尾带说明或句号）
+            val cut = url.indexOfFirst {
+                it == ' ' || it == '\t' || it == '，' || it == '）' || it == ')' || it == '】' ||
+                    it == '。' || it == '、' || it == '」' || it == '〉' || it == '>'
+            }
             if (cut > 0) url = url.substring(0, cut)
-            url = url.trimEnd(',', '，', ';', '；', '|', '"', '\'')
+            url = url.trimEnd(',', '，', ';', '；', '|', '"', '\'', '。', '、', '」', '〉', '＞')
             if (!url.startsWith("http://") && !url.startsWith("https://")) continue
             var namePart = line0.substring(0, iHttp).trim()
             namePart = namePart.trimEnd(',', '，', '|', ':', '：', '-', '—', '—', '。', '.', ' ')
@@ -4030,12 +4174,55 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         return out
     }
 
+    /**
+     * 「用链接添加电台」单行输入拆解：兼容把整行「名称,地址」/「名称 地址」/ 只贴地址 粘进来；
+     * 返回 (名称或 null, 链接)；不含 http(s) 地址时返回 null。
+     */
+    fun parseLinkLine(raw: String): Pair<String?, String>? {
+        val line = raw.trim().trim('"', '\'', '「', '」')
+        if (line.isEmpty()) return null
+        val iHttp = line.indexOf("http://").takeIf { it >= 0 }
+            ?: line.indexOf("https://").takeIf { it >= 0 } ?: return null
+        var url = line.substring(iHttp)
+        val cut = url.indexOfFirst {
+            it == ' ' || it == '\t' || it == '，' || it == '）' || it == ')' || it == '】' ||
+                it == '。' || it == '、' || it == '」' || it == '〉' || it == '>'
+        }
+        if (cut > 0) url = url.substring(0, cut)
+        url = url.trimEnd(',', '，', ';', '；', '|', '"', '\'', '。', '、', '」', '〉', '＞')
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null
+        val name = line.substring(0, iHttp).trim()
+            .trimEnd(',', '，', '|', ':', '：', '-', '—', '。', '.', '、', '」', ' ').ifEmpty { null }
+        return name to url
+    }
+
     fun importM3u(text: String): Int {
         val items = parseM3u(text)
         if (items.isEmpty()) return 0
         var n = 0
-        items.forEach { (name, url) ->
+        val usedNames = HashSet<String>()
+        items.forEach { (rawName, url) ->
             if (store.custom.any { it.url == url }) return@forEach
+            var name = rawName.take(40)
+            if (name in usedNames || store.custom.any { it.name == name }) {
+                // 同名多线路（如「音乐, http://…/01 … /02」）：追加链接尾段/主机名区分，避免重名分不清
+                val tail = url.substringBefore('?').trimEnd('/').substringAfterLast('/').take(12)
+                    .ifBlank { url.substringAfter("://").substringBefore('/').take(18) }
+                val suffix = " " + tail
+                // 按最终 40 字上限预留「后缀 + 编号」空间：名字本身已满 40 字时若截断编号会死循环（主线程 ANR）
+                fun build(num: String): String {
+                    val head = rawName.take((40 - suffix.length - num.length).coerceAtLeast(1))
+                    return (head + suffix + num).take(40)
+                }
+                var k = 2
+                var cand = build("")
+                while ((cand in usedNames || store.custom.any { it.name == cand }) && k < 1000) {
+                    cand = build("($k)")
+                    k++
+                }
+                name = cand
+            }
+            usedNames.add(name)
             store.seq += 1
             store.custom.add(
                 Station(
@@ -4211,6 +4398,7 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
      * 返回对用户可读的结果说明。
      */
     suspend fun retestStation(st: Station, updateStore: Boolean = true): String {
+        if (PlaylistResolver.looksLikePlaylist(st.url)) return "播单电台：播放时自动解析曲目列表，无需检测直播线路"
         val urls = st.candidates
         if (urls.isEmpty()) return "未配置有效的流地址"
         var okUrl: String? = null
@@ -4263,7 +4451,9 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         val targets = LinkedHashMap<String, Station>()
         state.visible.filter { !it.world }.forEach { targets[it.id] = it }
         state.all.filter { it.id in state.dead }.forEach { targets[it.id] = it }
-        val testable = targets.values.filter { it.candidates.isNotEmpty() && it.id !in state.deleted }
+        val testable = targets.values.filter {
+            it.candidates.isNotEmpty() && it.id !in state.deleted && !PlaylistResolver.looksLikePlaylist(it.url)
+        }
         val skipped = targets.size - testable.size
         if (testable.isEmpty()) {
             messages.tryEmit("没有可检测的电台")
@@ -4805,6 +4995,78 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
         setHomeChips(HomeChips.defaultEnabled)
     }
 
+    // ============================================================ 自定义分组电台（首页分组芯片）
+
+    /** 发布分组与首页芯片最新快照（只改这两项，不触发整表 refresh） */
+    private fun publishGroups() {
+        _ui.update {
+            it.copy(
+                groups = store.groups.map { g -> StationGroup(g.id, g.name, g.ids.toList()) },
+                homeChips = store.homeChips.toList(),
+            )
+        }
+    }
+
+    /** 新建分组；[addToHome] 为真时同时把分组芯片加到首页芯片条末尾（芯片条「＋」弹层里新建时由弹层自己勾选保存） */
+    fun createGroup(name: String, addToHome: Boolean = true): String? {
+        val nm = name.trim().take(16)
+        if (nm.isEmpty()) {
+            messages.tryEmit("请填写分组名称")
+            return null
+        }
+        val id = "g" + System.currentTimeMillis().toString(36) + store.groups.size
+        store.groups.add(StationGroup(id, nm, emptyList()))
+        val key = HomeChips.groupKey(id)
+        if (addToHome && key !in store.homeChips) store.homeChips.add(key)
+        store.save()
+        publishGroups()
+        messages.tryEmit("已新建分组「$nm」，可在电台 ⋯ 菜单「加入分组」里添加电台")
+        return id
+    }
+
+    fun renameGroup(id: String, name: String) {
+        val nm = name.trim().take(16)
+        val i = store.groups.indexOfFirst { it.id == id }
+        if (i < 0) return
+        if (nm.isEmpty()) {
+            messages.tryEmit("分组名称不能为空")
+            return
+        }
+        store.groups[i] = store.groups[i].copy(name = nm)
+        store.save()
+        publishGroups()
+        messages.tryEmit("分组已重命名为「$nm」")
+    }
+
+    /** 删除分组：同步移除首页芯片与已选中的芯片状态 */
+    fun deleteGroup(id: String) {
+        val i = store.groups.indexOfFirst { it.id == id }
+        if (i < 0) return
+        val g = store.groups.removeAt(i)
+        val key = HomeChips.groupKey(id)
+        store.homeChips.remove(key)
+        if (store.homeChips.isEmpty()) store.homeChips.addAll(HomeChips.defaultEnabled)
+        if (store.uiChip == key) store.uiChip = "all"
+        store.save()
+        publishGroups()
+        messages.tryEmit("已删除分组「${g.name}」")
+    }
+
+    /** 把电台加入/移出分组（保持加入顺序；返回操作后是否在组内） */
+    fun setGroupMember(groupId: String, stationId: String, member: Boolean): Boolean {
+        val i = store.groups.indexOfFirst { it.id == groupId }
+        if (i < 0) return false
+        val g = store.groups[i]
+        val ids = g.ids.toMutableList()
+        if (member) {
+            if (stationId !in ids) ids.add(stationId)
+        } else ids.remove(stationId)
+        store.groups[i] = g.copy(ids = ids)
+        store.save()
+        publishGroups()
+        return member
+    }
+
     // ============================================================ 线路同步（手动 → 存本地）
 
     /**
@@ -4815,8 +5077,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
     fun syncStreams(scope: String = "all") {
         if (_ui.value.sync.running) return
         val targets = when (scope) {
-            "current" -> listOfNotNull(_ui.value.current)
-            else -> _ui.value.visible.filter { !it.id.startsWith("g-") }
+            "current" -> listOfNotNull(_ui.value.current).filter { !PlaylistResolver.looksLikePlaylist(it.url) }
+            else -> _ui.value.visible.filter { !it.id.startsWith("g-") && !PlaylistResolver.looksLikePlaylist(it.url) }
         }
         if (targets.isEmpty()) {
             messages.tryEmit("没有可同步的电台")

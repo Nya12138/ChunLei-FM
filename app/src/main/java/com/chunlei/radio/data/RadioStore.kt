@@ -29,6 +29,8 @@ class RadioStore(context: Context) {
     /** 回收站彻底删除后的永久墓碑 id：目录（RoamDial 等）电台不在本地存清单，需要墓碑防止 refresh 后重新出现 */
     val purged = HashSet<String>()
     val custom = ArrayList<Station>()
+    /** 自定义分组电台（首页分组芯片） */
+    val groups = ArrayList<StationGroup>()
     val overrides = HashMap<String, Override>()
     val dead = HashMap<String, DeadInfo>()
     val deadIgnored = HashSet<String>()
@@ -114,6 +116,21 @@ class RadioStore(context: Context) {
             val pr = o.optJSONArray("purged")
             if (pr != null) for (i in 0 until pr.length()) pr.optString(i).takeIf { it.isNotBlank() }?.let { purged.add(it) }
 
+            // 自定义分组电台（旧数据/旧备份没有该字段 → 空分组表）
+            val gr = o.optJSONArray("groups")
+            if (gr != null) {
+                for (i in 0 until gr.length()) {
+                    val g = gr.optJSONObject(i) ?: continue
+                    val gid = g.optString("id").trim()
+                    if (gid.isBlank()) continue
+                    val ids = ArrayList<String>()
+                    g.optJSONArray("ids")?.let { a ->
+                        for (j in 0 until a.length()) a.optString(j).takeIf { it.isNotBlank() }?.let { ids.add(it) }
+                    }
+                    groups.add(StationGroup(gid, g.optString("name").ifBlank { "分组" }.take(16), ids.distinct()))
+                }
+            }
+
             val c = o.optJSONArray("custom")
             if (c != null) {
                 for (i in 0 until c.length()) {
@@ -178,8 +195,14 @@ class RadioStore(context: Context) {
                     // 已移除的选项（如「本市」）直接跳过，老配置升级后不再显示
                     if (k.isNotBlank() && k !in HomeChips.removed) homeChips.add(k)
                 }
-                if (homeChips.isEmpty()) homeChips.addAll(HomeChips.defaultEnabled)
             }
+            // 无论数据/备份是否带 homeChips：都清理已不存在的分组芯片（防导入旧备份后残留点不动的「分组」芯片）并保证非空
+            val keptChips = HomeChips.pruneGroupKeys(homeChips.toList(), groups)
+            if (keptChips.size != homeChips.size) {
+                homeChips.clear()
+                homeChips.addAll(keptChips)
+            }
+            if (homeChips.isEmpty()) homeChips.addAll(HomeChips.defaultEnabled)
 
             if (o.has("last") && !o.isNull("last")) last = o.getString("last")
             volume = o.optDouble("volume", 0.8).toFloat().coerceIn(0f, 1f)
@@ -206,6 +229,7 @@ class RadioStore(context: Context) {
             if (ui != null) {
                 uiTab = ui.optString("tab", "local").ifBlank { "local" }
                 uiChip = ui.optString("chip", "all").ifBlank { "all" }
+                if (HomeChips.isGroupKey(uiChip) && groups.none { HomeChips.groupKey(it.id) == uiChip }) uiChip = "all"
                 uiListIndex = ui.optInt("listIndex", 0).coerceAtLeast(0)
                 uiListOffset = ui.optInt("listOffset", 0).coerceAtLeast(0)
                 uiCardsIndex = ui.optInt("cardsIndex", 0).coerceAtLeast(0)
@@ -260,6 +284,13 @@ class RadioStore(context: Context) {
         })
         o.put("deadIgnored", JSONArray(deadIgnored.toList()))
         o.put("homeChips", JSONArray(homeChips.toList()))
+        o.put("groups", JSONArray().also { arr ->
+            groups.forEach { g ->
+                arr.put(JSONObject().apply {
+                    put("id", g.id); put("name", g.name); put("ids", JSONArray(g.ids))
+                })
+            }
+        })
         o.put("last", last ?: JSONObject.NULL)
         o.put("volume", volume.toDouble())
         o.put("seq", seq)
@@ -310,6 +341,9 @@ class RadioStore(context: Context) {
         deletedAt.clear()
         purged.clear()
         custom.clear()
+        groups.clear()
+        homeChips.removeAll { HomeChips.isGroupKey(it) }
+        if (homeChips.isEmpty()) homeChips.addAll(HomeChips.defaultEnabled)
         overrides.clear()
         dead.clear()
         deadIgnored.clear()
@@ -375,7 +409,7 @@ class RadioStore(context: Context) {
                 // 先清空再走 load 逻辑
                 favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear(); deletedAt.clear()
                 uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
-                purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
+                homeChips.clear(); groups.clear(); purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
                 prefs.edit().putString("state", o.toString()).apply()
                 // load 内部吞掉解析异常：返回 false 时必须抛出让外层回滚，避免坏备份被半导入并覆盖落盘
                 if (!load()) throw IllegalStateException("backup load failed")
@@ -387,7 +421,7 @@ class RadioStore(context: Context) {
                 runCatching {
                     favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear(); deletedAt.clear()
                     uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
-                    purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
+                    homeChips.clear(); groups.clear(); purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
                     load()
                 }
                 false

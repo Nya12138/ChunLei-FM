@@ -63,6 +63,7 @@ import com.chunlei.radio.data.RecordingSettings
 import com.chunlei.radio.data.StreamStore
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
+import com.chunlei.radio.data.visibleStations
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.theme.AppThemes
 import com.chunlei.radio.theme.ThemeId
@@ -395,14 +396,29 @@ fun HomePage(
     val recentList = remember(state.recent, state.visible) {
         state.recent.mapNotNull { id -> state.visible.firstOrNull { it.id == id } }
     }
-    val filtered = remember(full, chip, favList, recentList, state.all) {
+    // 自定义分组芯片：分组被删除/已不存在时回退到「全部本地」，避免停在空筛选
+    val chipEff = if (HomeChips.isGroupKey(chip) && state.groups.none { HomeChips.groupKey(it.id) == chip }) "all" else chip
+    val chipLabel: (String) -> String = { key ->
+        if (HomeChips.isGroupKey(key)) {
+            val gid = key.removePrefix(HomeChips.GROUP_PREFIX)
+            state.groups.firstOrNull { it.id == gid }?.name ?: "分组"
+        } else HomeChips.label(key)
+    }
+    val filtered = remember(full, chipEff, favList, recentList, state.all, state.groups, state.visible) {
         when {
-            chip == "prov" -> groups.provAll
-            chip == "cn" -> groups.national
-            chip == "other" -> groups.others
-            chip == "fav" -> favList
-            chip == "recent" -> recentList
-            chip.startsWith("cat:") -> full.filter { it.cat == chip.removePrefix("cat:") }
+            chipEff == "prov" -> groups.provAll
+            chipEff == "cn" -> groups.national
+            chipEff == "other" -> groups.others
+            chipEff == "fav" -> favList
+            chipEff == "recent" -> recentList
+            HomeChips.isGroupKey(chipEff) -> {
+                // 分组电台：按分组内保存的顺序取当前可见电台（隐藏/回收站内的自动跳过，可跨目录台/自定义台）
+                val gid = chipEff.removePrefix(HomeChips.GROUP_PREFIX)
+                val grp = state.groups.firstOrNull { it.id == gid }
+                val byId = state.visible.associateBy { it.id }
+                grp?.visibleStations(byId) ?: emptyList()
+            }
+            chipEff.startsWith("cat:") -> full.filter { it.cat == chipEff.removePrefix("cat:") }
             else -> full
         }
     }
@@ -435,10 +451,10 @@ fun HomePage(
             }
             item(key = "chips") {
                 ChipScroller {
-                    ThemedChip(theme, "全部本地", chip == "all", { onChip("all") })
-                    // 首页显示哪些集合芯片（用户可自定义；芯片条末尾「＋」可改）
+                    ThemedChip(theme, "全部本地", chipEff == "all", { onChip("all") })
+                    // 首页显示哪些集合芯片 + 自定义分组芯片（用户可自定义；芯片条末尾「＋」可改）
                     state.homeChips.forEach { key ->
-                        ThemedChip(theme, HomeChips.label(key), chip == key, { onChip(key) })
+                        ThemedChip(theme, chipLabel(key), chipEff == key, { onChip(key) })
                     }
                     ThemedChip(theme, "＋", false, { onCustomizeChips() })
                 }
@@ -446,16 +462,17 @@ fun HomePage(
             item(key = "sec") {
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     val secTitle = when {
-                        chip == "prov" -> "本省电台"
-                        chip == "cn" -> "央广电台"
-                        chip == "fav" -> "我收藏的电台"
-                        chip == "recent" -> "播放历史"
-                        chip.startsWith("cat:") -> HomeChips.label(chip) + "电台"
+                        chipEff == "prov" -> "本省电台"
+                        chipEff == "cn" -> "央广电台"
+                        chipEff == "fav" -> "我收藏的电台"
+                        chipEff == "recent" -> "播放历史"
+                        HomeChips.isGroupKey(chipEff) -> "「${chipLabel(chipEff)}」分组"
+                        chipEff.startsWith("cat:") -> HomeChips.label(chipEff) + "电台"
                         else -> "本地电台"
                     }
                     SectionHeader(
                         theme, secTitle,
-                        sub = if (chip == "fav" || chip == "recent") "${filtered.size} 台"
+                        sub = if (chipEff == "fav" || chipEff == "recent" || HomeChips.isGroupKey(chipEff)) "${filtered.size} 台"
                         else if (groups.hasGeo) "${filtered.size} 台 · ${groups.cityName.ifBlank { groups.provName }}"
                         else "${filtered.size} 台",
                         action = "全部 →", onAction = onOpenAll,
@@ -464,7 +481,7 @@ fun HomePage(
                     )
                 }
             }
-            if (groups.hasGeo && filtered.isNotEmpty()) {
+            if (filtered.isNotEmpty() && (groups.hasGeo || HomeChips.isGroupKey(chipEff))) {
                 item(key = "cards") {
                     StationCardsRow(theme, state, vm, filtered, cardsState)
                 }
@@ -495,12 +512,16 @@ fun HomePage(
                 }
             }
         }
-        if (!batchActive && groups.hasGeo && filtered.isEmpty()) {
+        if (!batchActive && filtered.isEmpty() && (groups.hasGeo || HomeChips.isGroupKey(chipEff))) {
             item(key = "empty") {
                 Box(Modifier.padding(horizontal = 16.dp)) {
-                    when (chip) {
-                        "fav" -> EmptyHintCard(theme, "还没有收藏", "点电台行右侧的 ♥ 就能收藏，会出现在这里。")
-                        "recent" -> EmptyHintCard(theme, "还没有播放历史", "听过的电台会自动记在这里，最多 20 个。")
+                    when {
+                        chipEff == "fav" -> EmptyHintCard(theme, "还没有收藏", "点电台行右侧的 ♥ 就能收藏，会出现在这里。")
+                        chipEff == "recent" -> EmptyHintCard(theme, "还没有播放历史", "听过的电台会自动记在这里，最多 20 个。")
+                        HomeChips.isGroupKey(chipEff) -> EmptyHintCard(
+                            theme, "「${chipLabel(chipEff)}」分组还没有电台",
+                            "在任意电台的 ⋯ 菜单里选「加入分组」就能把它拉进来；也可在首页芯片条「＋」里管理分组。",
+                        )
                         else -> EmptyHintCard(theme, "这个筛选下没有电台", "换个筛选，或者去「全部」里逛逛。")
                     }
                 }
@@ -1253,7 +1274,7 @@ fun ManagePage(
         item(key = "customAdd") {
             ManageCard(theme, "自定义电台") {
                 Text(
-                    "当前已添加 ${state.custom.size} 台。支持 mp3 / aac / m3u8 / 无扩展名直播流，以及每行「名称,地址」的多行文本。",
+                    "当前已添加 ${state.custom.size} 台。支持 mp3 / aac / m4a / m3u8 / 无扩展名直播流，也支持专辑·播客 RSS·蜻蜓频道页等播单链接（自动解析曲目顺序播放）；可粘贴每行「名称,地址」的多行文本。",
                     color = theme.muted, fontSize = 12.sp, lineHeight = 18.sp,
                 )
                 Spacer(Modifier.height(10.dp))
@@ -1559,7 +1580,6 @@ private val NAV_ITEMS = listOf(
     NavItem("global", "全球", GlyphKind.GLOBE),
     NavItem("fav", "收藏", GlyphKind.HEART),
     NavItem("custom", "自定义", GlyphKind.PLUS),
-    NavItem("tv", "电视", GlyphKind.TV),
     NavItem("recordings", "录音", GlyphKind.REC),
     NavItem("manage", "管理", GlyphKind.SLIDERS),
 )

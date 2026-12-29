@@ -145,10 +145,12 @@ fun ActionSheet(
     onLines: (Station) -> Unit = {},
     onIcon: (Station) -> Unit = {},
     onEpg: (Station) -> Unit = {},
+    onGroup: (Station) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val fav = st.id in state.favs
     val inDead = st.id in state.dead
+    val inGroups = state.groups.filter { st.id in it.ids }
     SheetFrame(theme, st.name, onDismiss) {
         Column(Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
             Text(
@@ -161,6 +163,10 @@ fun ActionSheet(
             }
             ActRow(theme, GlyphKind.PLAY, "立即播放") { vm.playFromMenu(st); onDismiss() }
             ActRow(theme, GlyphKind.HEART, if (fav) "取消收藏" else "收藏") { vm.toggleFav(st.id) }
+            ActRow(
+                theme, GlyphKind.BOOKMARK, "加入分组",
+                sub = if (inGroups.isEmpty()) "未加入分组 · 点此选择首页分组芯片" else "已在：" + inGroups.joinToString("、") { it.name }.take(18),
+            ) { onGroup(st) }
             ActRow(theme, GlyphKind.BOOKMARK, "存为预设（1–6）") { onPreset(st) }
             ActRow(theme, GlyphKind.WAVE, "设置频率", sub = StationFmt.tagOf(st).ifEmpty { "未标注频点" }) { onEditFreq(st) }
             if (!st.id.startsWith("g-")) {
@@ -247,8 +253,8 @@ fun EditorSheet(
                 ThemedField(theme, name, { name = it.take(30) }, Modifier.fillMaxWidth(), placeholder = "例如：增城电台 FM89.0")
             }
             Column {
-                FieldLabel(theme, "直播流地址 *（m3u8 / mp3 / aac）")
-                ThemedField(theme, url, { url = it.trim() }, Modifier.fillMaxWidth(), placeholder = "https://example.com/live.m3u8", keyboardType = KeyboardType.Uri)
+                FieldLabel(theme, "链接地址 *（直播流 / 专辑·播客 RSS / 蜻蜓频道）")
+                ThemedField(theme, url, { url = it.trim() }, Modifier.fillMaxWidth(), placeholder = "直播流地址，或直接粘贴「名称, 链接」", keyboardType = KeyboardType.Uri)
             }
             Column {
                 FieldLabel(theme, "备用地址（每行一个，可选）")
@@ -297,14 +303,19 @@ fun EditorSheet(
             Row(Modifier.fillMaxWidth().padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ThemedButton(theme, "取消", Modifier.weight(1f), BtnTone.SECONDARY, onClick = onDismiss)
                 ThemedButton(theme, if (editing) "保存修改" else "保存电台", Modifier.weight(1f), BtnTone.PRIMARY, onClick = {
-                    val u = url.trim()
-                    val nm = name.trim()
-                    if (nm.isEmpty()) {
+                    // 兼容整行粘贴「名称,链接」/「名称 链接」：自动拆出名称与链接
+                    val parsed = vm.parseLinkLine(url.trim())
+                    val nm = name.trim().ifEmpty { parsed?.first.orEmpty() }
+                    val u = parsed?.second.orEmpty()
+                    if (nm.isEmpty() && u.isEmpty()) {
+                        onToast("请填写电台名称和链接")
+                    } else if (nm.isEmpty()) {
                         onToast("请填写电台名称")
-                    } else if (!u.startsWith("http://") && !u.startsWith("https://")) {
-                        onToast("流地址需要以 http:// 或 https:// 开头")
+                    } else if (u.isEmpty()) {
+                        onToast("链接需要包含 http:// 或 https:// 地址")
                     } else {
-                        val alts = altsText.lines().map { it.trim() }.filter { it.startsWith("http") && it != u }.distinct()
+                        val alts = altsText.lines().map { it.trim() }.map { vm.parseLinkLine(it)?.second ?: it }
+                            .filter { it.startsWith("http") && it != u }.distinct()
                         if (editing) {
                             val t = target!!
                             if (builtinTarget) {
@@ -579,10 +590,17 @@ fun DeadSheet(theme: AppTheme, vm: RadioViewModel, state: UiState, onDismiss: ()
 // ============================================================================
 
 @Composable
-fun ExportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onToast: (String) -> Unit, onCopy: (String) -> Unit) {
+fun ExportSheet(
+    theme: AppTheme,
+    vm: RadioViewModel,
+    onDismiss: () -> Unit,
+    onToast: (String) -> Unit,
+    onCopy: (String) -> Unit,
+    onExportFile: () -> Unit = {},
+) {
     val text = remember { vm.exportJson() }
     SheetFrame(theme, "导出备份", onDismiss) {
-        Text("把下面的内容复制保存（发到自己的聊天窗口或存成 .json），换机或重装后可导入恢复。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        Text("把备份复制到剪贴板，或直接导出为 .json 文件（存到手机 / 发到聊天窗口）；换机或重装后在「导入备份」里粘贴或从文件导入即可恢复。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(8.dp))
         Box(
             Modifier.fillMaxWidth().heightIn(max = 280.dp).cardSurface(theme, shape = RoundedCornerShape(14.dp), bg = theme.sheetCard, corner = 14.dp).padding(10.dp),
@@ -593,33 +611,47 @@ fun ExportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onTo
         }
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThemedButton(theme, "复制全部", Modifier.weight(1f), BtnTone.PRIMARY, icon = GlyphKind.COPY, onClick = { onCopy(text); onToast("已复制备份内容") })
-            ThemedButton(theme, "关闭", Modifier.weight(1f), BtnTone.SECONDARY, onClick = onDismiss)
+            ThemedButton(theme, "复制全部", Modifier.weight(1f), BtnTone.SECONDARY, icon = GlyphKind.COPY, onClick = { onCopy(text); onToast("已复制备份内容") })
+            ThemedButton(theme, "导出 JSON 文件", Modifier.weight(1.15f), BtnTone.PRIMARY, icon = GlyphKind.SHARE, onClick = onExportFile)
         }
+        Spacer(Modifier.height(8.dp))
+        ThemedButton(theme, "关闭", Modifier.fillMaxWidth(), BtnTone.SECONDARY, onClick = onDismiss)
     }
 }
 
 @Composable
-fun ImportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onToast: (String) -> Unit, onPaste: () -> String?) {
-    var text by remember { mutableStateOf("") }
+fun ImportSheet(
+    theme: AppTheme,
+    vm: RadioViewModel,
+    onDismiss: () -> Unit,
+    onToast: (String) -> Unit,
+    onPaste: () -> String?,
+    pickedText: String? = null,
+    pickedSeq: Int = 0,
+    onPickFile: () -> Unit = {},
+) {
+    // 从文件选择到备份内容时替换输入框内容：pickedSeq 每次选文件自增，连选同一个文件也会重置（覆盖手动改过的文本）
+    var text by remember(pickedText, pickedSeq) { mutableStateOf(pickedText ?: "") }
     SheetFrame(theme, "导入备份", onDismiss) {
-        Text("粘贴之前导出的备份内容；导入会覆盖当前的收藏、隐藏、自定义电台、线路配置与音效设置（EQ / 响度均衡 / 低音 / 环绕 / 混响）。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        Text("粘贴之前导出的备份内容，或点「从文件选择」读取导出的 .json 备份；导入会覆盖当前的收藏、隐藏、自定义电台、线路配置、分组与音效设置（EQ / 响度均衡 / 低音 / 环绕 / 混响）。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(8.dp))
-        ThemedField(theme, text, { text = it }, Modifier.fillMaxWidth(), placeholder = "在此粘贴备份 JSON…", singleLine = false, minHeight = 140.dp)
+        ThemedField(theme, text, { text = it }, Modifier.fillMaxWidth(), placeholder = "在此粘贴备份 JSON，或从文件选择…", singleLine = false, minHeight = 140.dp)
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ThemedButton(theme, "粘贴", Modifier.weight(0.7f), BtnTone.SECONDARY, onClick = { onPaste()?.let { text = it } })
-            ThemedButton(theme, "确认导入", Modifier.weight(1f), BtnTone.PRIMARY, onClick = {
-                if (text.isBlank()) {
-                    onToast("请先粘贴备份内容")
-                } else if (vm.importJson(text.trim())) {
-                    onToast("导入成功")
-                    onDismiss()
-                } else {
-                    onToast("内容不是有效的备份 JSON")
-                }
-            })
+            ThemedButton(theme, "从文件选择…", Modifier.weight(1f), BtnTone.SECONDARY, onClick = onPickFile)
+            ThemedButton(theme, "粘贴", Modifier.weight(0.72f), BtnTone.SECONDARY, onClick = { onPaste()?.let { text = it } })
         }
+        Spacer(Modifier.height(8.dp))
+        ThemedButton(theme, "确认导入", Modifier.fillMaxWidth(), BtnTone.PRIMARY, onClick = {
+            if (text.isBlank()) {
+                onToast("请先粘贴或选择备份文件")
+            } else if (vm.importJson(text.trim())) {
+                onToast("导入成功")
+                onDismiss()
+            } else {
+                onToast("内容不是有效的备份 JSON")
+            }
+        })
     }
 }
 
@@ -627,7 +659,7 @@ fun ImportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onTo
 fun M3uImportSheet(theme: AppTheme, vm: RadioViewModel, onDismiss: () -> Unit, onToast: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     SheetFrame(theme, "导入 M3U / M3U8 列表", onDismiss) {
-        Text("支持 M3U（#EXTINF）、每行「名称,地址」/「名称，地址」/「名称|地址」，也支持只贴地址。地址可为 mp3 / aac / m3u8 / 无扩展名直播流等多种格式，起播时自动识别流类型。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
+        Text("支持 M3U（#EXTINF）、每行「名称,地址」/「名称，地址」/「名称|地址」/「名称 地址」，也支持只贴地址。地址可为 mp3 / aac / m4a / m3u8 / 无扩展名直播流（起播时自动识别流类型），也可以是专辑页、播客 RSS、蜻蜓频道页等播单链接（播放时自动解析曲目顺序播放）。", color = theme.sheetMuted, fontSize = 12.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(8.dp))
         ThemedField(
             theme, text, { text = it }, Modifier.fillMaxWidth(),
