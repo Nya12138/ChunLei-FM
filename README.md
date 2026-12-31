@@ -4,14 +4,16 @@
 
 ## 下载
 
-- **最新版本**：[v1.29.0 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
-- **直链 APK**：[ChunLei-radio-1.29.0.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.29.0/ChunLei-radio-1.29.0.apk)（约 3.9 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
+- **最新版本**：[v1.30.0 · 春雷收音机](https://github.com/Nya12138/ChunLei-FM/releases/latest)
+- **直链 APK**：[ChunLei-radio-1.30.0.apk](https://github.com/Nya12138/ChunLei-FM/releases/download/v1.30.0/ChunLei-radio-1.30.0.apk)（约 3.9 MB · minSdk 24 / Android 7.0+；含离线地级市边界数据）
 - 历史版本与版本说明见 [Releases](https://github.com/Nya12138/ChunLei-FM/releases)，完整变更记录见 [更新日志.md](更新日志.md)
+- **Switch 版（自制程序 NRO）**：独立工程 [`ChunLeiFM-Switch/`](ChunLeiFM-Switch/README.md)（libnx + SDL2 + libcurl + mpg123 + FFmpeg，C++17 重写，v1.0.0 · 2026-12-30）。安装包 `ChunLeiFM-Switch/dist/ChunLeiFM-radio-switch-1.0.0.nro` 放到 SD 卡 `/switch/ChunLeiFM/chunleifm.nro` 后在自制系统的 Homebrew Menu（相册）启动；支持三源国内目录、全球搜索/随机、HLS/MP3/AAC/M4A 直播解码、ICY 曲目、四主题、收藏历史与自定义电台、睡眠定时；播单/录音/音效/节目单等暂未移植，详见其 README 与更新日志
 
 - **国内在线目录**：云听签名网关（32 省并发抓取去重 1228 台，含地市台）+ radio.m3u 699 台首屏保底 + 喜马拉雅直播 516 台；三源 24h 磁盘缓存，过期自动重拉，失败回退缓存不影响收藏台；云听/喜马拉雅台标与节目单随取随显
 - **四套可切换主题**：墨夜调频 / 柔光玻璃 / 潮纸签名 / 光环调频（界面上的一切——Hero 播放器、列表、导航、弹层、芯片、按钮——都随主题变化）
 - **应用图标随主题切换**：四个 `activity-alias` 各配一套自适应图标与圆形图标，切换主题时热切换桌面图标
 - **四套通知中心常驻播放控制台**：每个主题一套紧凑双行 RemoteViews 布局与配色（波段/状态/地区 + 大频率/台名 + 上一个/播放暂停/下一个）；无频点台自动隐藏数字并放大台名
+- **首页电台排序（多种模式 + 手动排序记忆）**：首页芯片条下方工具条右侧「排序：<当前模式> ▾」打开排序弹层，可选 **默认顺序 / 名称正序 / 名称倒序 / 手动排序**（名称按台名排序：中文按拼音、英文按字母，采用 `Locale.CHINA` Collator，同名按 id 兜底）；首页各芯片列表（全部本地 / 本省 / 央广 / 分类 / 收藏 / 历史 / 自定义分组）的横向卡片行、电台行、批量候选与播放队列（上一台/下一台）统一按所选顺序显示。**手动排序**：弹层内列出当前列表可见电台，用 ↑ ↓ 调整并即时自动保存；手动顺序独立保留——切到其它排序模式不会清空，切回「手动排序」恢复上次调整的排列；`homeSort` 与手动顺序随本地状态持久化、备份导出/导入、蓝牙同步，恢复初始电台库时重置；未收录/新增电台自动排在手动顺序之后并保持原顺序。
 - **播放队列跟随点播来源**：像音乐软件一样——在哪个页面/列表点的电台（首页芯片列表、中国页筛选、收藏、自定义、车机对应页、全球列表），上一台/下一台就在哪个列表内循环；切换页面不会改变队列，队列随本地状态持久化（重启续播后仍按原列表切换；隐藏/回收站台自动跳过；超 4000 条巨列表取以点播台为中心的环形窗口）
 - **低带宽抗缓冲**：测速时同时估计源码率（MP3/AAC 帧头、HLS 优先 AVERAGE-BANDWIDTH/分片大小÷时长），按「实测吞吐 ÷ 源码率 ≥ 1.5 倍余量」选源；带宽不足时自动选余量最高的低码率源，余量充足时优先高码率音质；交互/点播测速共享并发上限 4、后台全量同步/自动修复限 2 防探测互抢带宽；播放流出错允许失败次数统一降到 1（首次 0ms 重试 1 次，再失败尽快切下一候选源）
 - **真实音频频谱（延迟对齐）**：PCM 采点经 AudioTrack 前采样，用「可听时间」历史环扣除 Media3 PCM 缓冲（≥250ms）+ 系统/蓝牙输出延迟后再显示，UI 30fps 读取并帧间插值；过渡期间静态沙沙与自定义过渡声的真实 PCM 也喂入同一频谱，无真实数据时不再用假动画冒充：解码 PCM 旁路采样 → FFT 16 频段 → 首页波形 / 均衡条 / 卡片频谱随声音实时跳动（非模拟）
@@ -27,7 +29,7 @@
 - 语言：100% Kotlin；UI：Jetpack Compose；播放：AndroidX Media3（ExoPlayer + HLS + MediaSessionService）
 - **作者**：Nya · QQ 2512246855（内嵌于 App「管理 → 关于作者」卡片，可一键复制 QQ）
 - **仓库**：<https://github.com/Nya12138/ChunLei-FM> · GNU GPL v3（[LICENSE](LICENSE)）+ NO CLAUDE 附加声明（[LICENSE-MITNC](LICENSE-MITNC)），说明见「七、开源协议」
-- minSdk 24 / targetSdk 35 / versionName 1.29.0（版本以 `app/build.gradle.kts` 为准）
+- minSdk 24 / targetSdk 35 / versionName 1.30.0（版本以 `app/build.gradle.kts` 为准）
 
 ---
 
@@ -67,7 +69,7 @@
 ## 二、功能清单
 
 ### 1. 内置全国电台 · 可自由删减隐藏 · 频点可自设
-- 首页「本地电台」：按定位默认只展示 本市（市台）→ 本省省级（省台），不含央广；顶部快捷芯片保留「央广」可临时查看央广，另有 本市 / 本省 / 音乐 / 交通 / 新闻 筛选（央广也在「全部」页）。横向大卡片行展示**全部**本地电台（市台 + 省台，按列表原顺序，不截断、不排序、不置顶，点卡片即播放）；卡片行与页面滚动位置在切到其他标签页再切回时保持不变，**关闭 App 重开也会还原**（上次标签、快捷芯片、页面纵向与卡片行横向位置均持久化）。
+- 首页「本地电台」：按定位默认只展示 本市（市台）→ 本省省级（省台），不含央广；顶部快捷芯片保留「央广」可临时查看央广，另有 本市 / 本省 / 音乐 / 交通 / 新闻 筛选（央广也在「全部」页）。**列表上方右侧「排序：默认顺序 ▾」可切换 默认顺序 / 名称正序 / 名称倒序 / 手动排序——手动排序在弹层内用 ↑ ↓ 调整并记住上次排列（切到其它模式再切回手动排序仍是上次的顺序）**；横向大卡片行展示**全部**本地电台（市台 + 省台，按当前排序后的顺序展示，不截断、不另行排序/置顶，点卡片即播放）；卡片行与页面滚动位置在切到其他标签页再切回时保持不变，**关闭 App 重开也会还原**（上次标签、快捷芯片、页面纵向与卡片行横向位置均持久化）。
 - 「全部」页：搜索（名称 / 频率 / 城市 / 省份 / 分类）+ 省份芯片 + 城市芯片 + 12 个分类芯片 + 分页加载。
 - 电台行右侧：`♥` 收藏、`⋯` 菜单（播放 / 收藏 / 存为预设 / 重新配置 / 复制地址 / 测试线路 / 标记失效 / 隐藏；自定义电台另有「删除自定义电台」——目录电台只能隐藏不能删除）。
 - **隐藏**：保留数据、不参与体检，可在「管理 → 已隐藏」恢复。
@@ -148,7 +150,7 @@
 - 路径：「管理 → 蓝牙同步」。
 - 流程：接收方点「等待接收」（开 RFCOMM ServerSocket）→ 发送方在已配对设备里点「发送」→ 接收方自动 `importJson` 并提示。
 - 协议：4 字节大端长度 + UTF-8 JSON；需要两台设备先在系统蓝牙里配对；权限 `BLUETOOTH_CONNECT`（Android 12+）。
-- 传输内容：与「导出备份」一致（收藏 / 预设 / 隐藏删除 / 自定义电台 / 自定义分组电台 / 线路覆盖 / 失效记录 / 主题 / 首页芯片等）。
+- 传输内容：与「导出备份」一致（收藏 / 预设 / 隐藏删除 / 自定义电台 / 自定义分组电台 / 线路覆盖 / 失效记录 / 主题 / 首页芯片 / 首页排序与手动顺序等）。
 
 ### 9. 其它
 - **常驻通知控制台**：`MediaSessionService` + 自定义 `MediaNotification.Provider`，四套主题各一套 RemoteViews 布局；显示频率 / 波段 / 电台名 / 当前状态 + 上一个 / 播放暂停 / 下一个；应用退到后台时也能切台（VM 在场走完整逻辑，VM 被销毁时用持久化的本地队列兜底）。
@@ -178,6 +180,7 @@ WangLuoDianTai/
 │  ├─ data/ProgramCache.kt         # 各台节目表缓存（program_schedule_cache.json）：每天首次冷启动更新 / 点击该台强刷
 │  ├─ data/BluetoothSync.kt        # 蓝牙同步：RFCOMM 发送/接收备份 JSON
 │  ├─ data/StationFormat.kt        # 频率/波段/副标题格式化（UI、通知、队列共用）
+│  ├─ data/StationSort.kt          # 首页电台排序：默认/名称正序/名称倒序/手动顺序（中文拼音 Collator、手动顺序投影与可见子集 ↑↓ 调序，配套 StationSortTest）
 │  ├─ data/GlobalModels.kt         # 全球电台模型 / 分类映射 / 国旗与时延展示
 │  ├─ data/GlobalApi.kt            # RoamDial + Radio Browser 多镜像 + 合并去重 + 解析可播线路
 │  ├─ data/WorldGeo.kt             # GeoNames 离线国家/城市库（经纬度 → 国家/城市）
@@ -196,7 +199,8 @@ WangLuoDianTai/
 │     ├─ EpgSheet.kt               # 节目单弹层：云听全天节目 + 喜马拉雅当前节目
 │     ├─ GlobalPage.kt             # 「全球」页：搜索/分类/国家选择/随机调台/加入频道簿
 │     ├─ CarMode.kt                # 车机模式：首页(播放页)/中国/全球/收藏/自定义/录音/管理（侧栏录音入口随总开关隐藏）
-│     └─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
+│     ├─ Sheets.kt                 # 电台菜单、编辑器、预设、失效重配、导入导出、确认弹层
+│     └─ HomeSortSheet.kt          # 首页电台排序弹层：排序模式选择 + 手动排序 ↑↓ 调序（手动顺序跨模式记忆并持久化）
 ├─ app/src/main/java/com/chunlei/radio/
 │  ├─ player/AudioSpectrum.kt      # PCM 旁路处理器 + FFT 频谱（真实声音驱动；可听时间延迟对齐、过渡声 secondary 旁路、多源可听时间历史环）
 │  ├─ ui/EqSheet.kt                # 「音效」tabs 弹层：均衡/低音/环绕/混响/响度（药丸开关、档位卡片、滑杆）
@@ -234,6 +238,11 @@ WangLuoDianTai/
 ├─ previews/                       # 四套 UI 的预览渲染图 + 源 HTML（本地预览用）
 ├─ screenshots/                    # 真机截图（墨夜调频：首页 / 全部 / 自定义 / 管理）
 ├─ dist/                           # 本地构建的 APK 产物（*.apk 已忽略，不入库）
+├─ ChunLeiFM-Switch/               # Nintendo Switch 自制程序版本（NRO：libnx + SDL2 + libcurl + mpg123 + FFmpeg，独立工程）
+│  ├─ source/{core,player,ui}/     # C++17 重写的目录/播放/界面层（国内三源目录、全球 RoamDial+Radio Browser、HLS/MP3/AAC/M4A 解码、四主题 UI）
+│  ├─ romfs/                       # 内置字体（Noto Sans SC）与其 OFL 许可
+│  ├─ tools/                       # 主机端自测（纯逻辑 60 项 + 真实接口联网自测）
+│  └─ dist/                        # 构建产物 chunleifm.nro（本地放置）
 ├─ README.md / 更新日志.md
 ```
 
@@ -281,7 +290,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 ## 七、开源协议
 
-本项目采用 **GNU General Public License v3.0（GPL-3.0，仅第 3 版）**，版权所有人：Nya（Copyright © 2026 Nya · QQ 2512246855）。协议全文见 [LICENSE](LICENSE)（GPL-3.0 官方原文）；适用对象为仓库内全部源码与文档（Android App `app/`、`tools/` 脚本、`previews/`、本 README、更新日志），以及同一项目的桌面端 `ChunLeiFM-PC/`（对外发布时同样适用 GPL-3.0）。此外，版权所有人另附 **NO CLAUDE 排除声明**（[LICENSE-MITNC](LICENSE-MITNC)，见文末「附加声明：NO CLAUDE」），对 Anthropic, PBC 及其关联方与 Claude 等主体不授予任何权利。
+本项目采用 **GNU General Public License v3.0（GPL-3.0，仅第 3 版）**，版权所有人：Nya（Copyright © 2026 Nya · QQ 2512246855）。协议全文见 [LICENSE](LICENSE)（GPL-3.0 官方原文）；适用对象为仓库内全部源码与文档（Android App `app/`、`tools/` 脚本、`previews/`、本 README、更新日志），以及同一项目的桌面端 `ChunLeiFM-PC/` 与 Switch 版 `ChunLeiFM-Switch/`（对外发布时同样适用 GPL-3.0；Switch 版内置的 Noto Sans SC 字体另按 SIL OFL 1.1 授权，见 `ChunLeiFM-Switch/romfs/font_license.txt`）。此外，版权所有人另附 **NO CLAUDE 排除声明**（[LICENSE-MITNC](LICENSE-MITNC)，见文末「附加声明：NO CLAUDE」），对 Anthropic, PBC 及其关联方与 Claude 等主体不授予任何权利。
 
 - **可以使用与修改**：任何人都可以自由使用、修改、再分发本项目，**商用同样不需要另行取得作者授权**；
 - **分发衍生软件必须开源**：只要对外分发（发布修改版 / 二次打包 / 集成进自有软件 / 上架应用商店 / 预装分发等），衍生软件**必须同样以 GPL-3.0 开源**，向接收者提供完整对应源码（含你对本项目的修改），并保留原始版权声明与许可声明、不得附加限制开源义务的附加条款；

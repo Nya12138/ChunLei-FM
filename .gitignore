@@ -40,3 +40,12 @@ tools/.probe_cache.json
 # 数据源下载缓存（可由 tools/build_world_geo.py 重新生成）
 tools/.world_cache/
 tools/.*
+
+# Switch 版构建产物（源码与 romfs 字体/图标入库；产物不入库）
+ChunLeiFM-Switch/build/
+ChunLeiFM-Switch/*.nro
+ChunLeiFM-Switch/*.elf
+ChunLeiFM-Switch/*.nacp
+ChunLeiFM-Switch/*.lst
+ChunLeiFM-Switch/*.map
+ChunLeiFM-Switch/dist/

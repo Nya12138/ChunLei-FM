@@ -63,6 +63,7 @@ import com.chunlei.radio.data.RecordingSettings
 import com.chunlei.radio.data.StreamStore
 import com.chunlei.radio.data.Station
 import com.chunlei.radio.data.StationFmt
+import com.chunlei.radio.data.StationSort
 import com.chunlei.radio.data.visibleStations
 import com.chunlei.radio.theme.AppTheme
 import com.chunlei.radio.theme.AppThemes
@@ -383,6 +384,8 @@ fun HomePage(
     onOpenFav: () -> Unit = {},
     onOpenRecent: () -> Unit = {},
     onCustomizeChips: () -> Unit = {},
+    /** 打开「电台排序」弹层（参数 = 当前首页芯片列表此刻显示的电台 id 顺序，用于首次进入手动排序时的初始排列） */
+    onOpenSort: (List<String>) -> Unit = {},
     listState: LazyListState = rememberLazyListState(),
     cardsState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
@@ -404,7 +407,8 @@ fun HomePage(
             state.groups.firstOrNull { it.id == gid }?.name ?: "分组"
         } else HomeChips.label(key)
     }
-    val filtered = remember(full, chipEff, favList, recentList, state.all, state.groups, state.visible) {
+    // 首页各芯片的原始列表（未套用排序模式前的「默认顺序」）
+    val base = remember(full, chipEff, favList, recentList, state.all, state.groups, state.visible) {
         when {
             chipEff == "prov" -> groups.provAll
             chipEff == "cn" -> groups.national
@@ -421,6 +425,10 @@ fun HomePage(
             chipEff.startsWith("cat:") -> full.filter { it.cat == chipEff.removePrefix("cat:") }
             else -> full
         }
+    }
+    // 套用首页排序模式（默认 / 名称正序 / 名称倒序 / 手动）：卡片行、列表、播放队列与批量候选都按此顺序
+    val filtered = remember(base, state.homeSort, state.manualOrder) {
+        StationSort.apply(base, state.homeSort, state.manualOrder)
     }
     // 上一个/下一个电台：按「点播所在列表」的播放队列切换（见 VM stepStation），此处不再随页面变化改队列
     val batchActive = batch.active && batch.kind == BatchKind.NORMAL
@@ -457,6 +465,32 @@ fun HomePage(
                         ThemedChip(theme, chipLabel(key), chipEff == key, { onChip(key) })
                     }
                     ThemedChip(theme, "＋", false, { onCustomizeChips() })
+                }
+            }
+            item(key = "sort") {
+                val sortActive = state.homeSort != StationSort.DEFAULT
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state.homeSort == StationSort.MANUAL && filtered.isNotEmpty()) {
+                        Text(
+                            "手动排序中，可在排序里用 ↑ ↓ 调整顺序",
+                            color = theme.muted, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Text(
+                        text = "排序：" + StationSort.label(state.homeSort) + " ▾",
+                        color = if (!sortActive) theme.inkSoft else if (theme.isSignal || theme.isGlass) theme.accent else theme.accent2,
+                        fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { onOpenSort(filtered.map { it.id }) }
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                    )
                 }
             }
             item(key = "sec") {

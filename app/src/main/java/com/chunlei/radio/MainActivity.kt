@@ -94,6 +94,7 @@ import com.chunlei.radio.ui.EqSheet
 import com.chunlei.radio.ui.IconEditorSheet
 import com.chunlei.radio.ui.LinesSheet
 import com.chunlei.radio.ui.HomeChipsSheet
+import com.chunlei.radio.ui.HomeSortSheet
 import com.chunlei.radio.ui.GroupPickSheet
 import com.chunlei.radio.ui.HomePage
 import com.chunlei.radio.ui.ImportSheet
@@ -181,6 +182,8 @@ private sealed interface Sheet {
     data class Icon(val st: Station) : Sheet
     data class Epg(val st: Station) : Sheet
     data class GroupPick(val st: Station) : Sheet
+    /** 首页电台排序弹层：ids = 打开时首页当前芯片列表的显示顺序（首次进入手动排序的初始排列） */
+    data class HomeSort(val ids: List<String>) : Sheet
 }
 
 @Composable
@@ -492,6 +495,7 @@ fun AppRoot(vm: RadioViewModel) {
                             onOpenFav = { tab = "fav" },
                             onOpenRecent = { tab = "fav" },
                             onCustomizeChips = { sheet = Sheet.HomeChipsEdit },
+                            onOpenSort = { ids -> sheet = Sheet.HomeSort(ids) },
                             onOpenLines = { sheet = Sheet.Lines(it) },
                             onOpenEq = { sheet = Sheet.Eq },
                             onOpenEpg = { st -> vm.clearRowMenuHint(); sheet = Sheet.Epg(st) },
@@ -688,6 +692,7 @@ fun AppRoot(vm: RadioViewModel) {
                     is Sheet.Icon -> IconEditorSheet(theme, vm, state, s.st, onDismiss = { sheet = null }, onToast = { toast = it })
                     is Sheet.Epg -> EpgSheet(theme, state, s.st, onDismiss = { sheet = null })
                     is Sheet.GroupPick -> GroupPickSheet(theme, vm, state, s.st, onDismiss = { vm.clearRowMenuHint(); sheet = null })
+                    is Sheet.HomeSort -> HomeSortSheet(theme, vm, state, s.ids, onDismiss = { sheet = null })
                     is Sheet.BatchConfirm -> {
                         val ids = s.ids
                         val title: String

@@ -48,6 +48,12 @@ class RadioStore(context: Context) {
     /** 首页显示哪几个筛选芯片（用户可在首页自定义；空 = 用默认） */
     val homeChips = ArrayList<String>(HomeChips.defaultEnabled)
 
+    /** 首页电台列表排序模式（StationSort：default / nameAsc / nameDesc / manual） */
+    var homeSort: String = StationSort.DEFAULT
+
+    /** 手动排序顺序（电台 id，越靠前越优先；切到其它排序模式也保留，切回手动排序恢复上次排列；随备份/同步保存） */
+    val manualOrder = ArrayList<String>()
+
     // 上次界面位置（关闭重开恢复）
     var uiTab: String = "local"
     var uiChip: String = "all"
@@ -204,6 +210,18 @@ class RadioStore(context: Context) {
             }
             if (homeChips.isEmpty()) homeChips.addAll(HomeChips.defaultEnabled)
 
+            // 首页电台排序模式 + 手动顺序（旧数据/旧备份没有 → 默认顺序、空手动顺序）
+            homeSort = StationSort.normalize(o.optString("homeSort", StationSort.DEFAULT))
+            manualOrder.clear()
+            val mo = o.optJSONArray("manualOrder")
+            if (mo != null) {
+                val seenMo = HashSet<String>()
+                for (i in 0 until minOf(mo.length(), StationSort.MAX_MANUAL_ORDER)) {
+                    val id = mo.optString(i)
+                    if (id.isNotBlank() && seenMo.add(id)) manualOrder.add(id)
+                }
+            }
+
             if (o.has("last") && !o.isNull("last")) last = o.getString("last")
             volume = o.optDouble("volume", 0.8).toFloat().coerceIn(0f, 1f)
             seq = o.optInt("seq", 1)
@@ -284,6 +302,8 @@ class RadioStore(context: Context) {
         })
         o.put("deadIgnored", JSONArray(deadIgnored.toList()))
         o.put("homeChips", JSONArray(homeChips.toList()))
+        o.put("homeSort", homeSort)
+        o.put("manualOrder", JSONArray(manualOrder))
         o.put("groups", JSONArray().also { arr ->
             groups.forEach { g ->
                 arr.put(JSONObject().apply {
@@ -344,6 +364,8 @@ class RadioStore(context: Context) {
         groups.clear()
         homeChips.removeAll { HomeChips.isGroupKey(it) }
         if (homeChips.isEmpty()) homeChips.addAll(HomeChips.defaultEnabled)
+        homeSort = StationSort.DEFAULT
+        manualOrder.clear()
         overrides.clear()
         dead.clear()
         deadIgnored.clear()
@@ -409,7 +431,7 @@ class RadioStore(context: Context) {
                 // 先清空再走 load 逻辑
                 favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear(); deletedAt.clear()
                 uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
-                homeChips.clear(); groups.clear(); purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
+                homeChips.clear(); homeSort = StationSort.DEFAULT; manualOrder.clear(); groups.clear(); purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
                 prefs.edit().putString("state", o.toString()).apply()
                 // load 内部吞掉解析异常：返回 false 时必须抛出让外层回滚，避免坏备份被半导入并覆盖落盘
                 if (!load()) throw IllegalStateException("backup load failed")
@@ -421,7 +443,7 @@ class RadioStore(context: Context) {
                 runCatching {
                     favs.clear(); recent.clear(); playQueue.clear(); for (i in 0..5) presets[i] = null; hidden.clear(); deleted.clear(); deletedAt.clear()
                     uiTab = "local"; uiChip = "all"; uiListIndex = 0; uiListOffset = 0; uiCardsIndex = 0; uiCardsOffset = 0
-                    homeChips.clear(); groups.clear(); purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
+                    homeChips.clear(); homeSort = StationSort.DEFAULT; manualOrder.clear(); groups.clear(); purged.clear(); custom.clear(); overrides.clear(); dead.clear(); deadIgnored.clear(); last = null; lastScan = null
                     load()
                 }
                 false

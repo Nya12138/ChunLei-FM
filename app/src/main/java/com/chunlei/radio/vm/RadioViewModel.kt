@@ -54,6 +54,7 @@ import com.chunlei.radio.data.RoamDialApi
 import com.chunlei.radio.data.ScanSummary
 import com.chunlei.radio.data.SavedUi
 import com.chunlei.radio.data.StationIcon
+import com.chunlei.radio.data.StationSort
 import com.chunlei.radio.data.StreamProbe
 import com.chunlei.radio.data.PlaylistResolver
 import com.chunlei.radio.data.PlaylistResolver.PlaylistTrack
@@ -173,6 +174,10 @@ data class UiState(
     val sync: SyncState = SyncState(),
     /** 首页显示哪些集合芯片（用户可自定义） */
     val homeChips: List<String> = HomeChips.defaultEnabled,
+    /** 首页电台列表排序模式（StationSort.*：default / nameAsc / nameDesc / manual） */
+    val homeSort: String = StationSort.DEFAULT,
+    /** 手动排序顺序（电台 id，越靠前越优先；切换到其它模式仍保留，切回手动排序恢复上次排列） */
+    val manualOrder: List<String> = emptyList(),
     val lastScan: ScanSummary? = null,
     val sleepRemainSec: Int? = null,
     val theme: String = "ink",
@@ -1297,6 +1302,8 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
                     world = worldLoc,
                     global = st.global,
                     homeChips = store.homeChips.toList(),
+                    homeSort = StationSort.normalize(store.homeSort),
+                    manualOrder = store.manualOrder.toList(),
                     schedules = ProgramCache.snapshot(),
                 )
             }
@@ -4993,6 +5000,39 @@ class RadioViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resetHomeChips() {
         setHomeChips(HomeChips.defaultEnabled)
+    }
+
+    // ============================================================ 首页电台排序
+
+    /**
+     * 切换首页电台排序模式。
+     *  - 切到其它模式不会清空手动顺序：之后切回「手动排序」会恢复上次手动排列；
+     *  - 仅在「手动排序」且此前从未手工排过（manualOrder 为空）时，用 [seedOrder]（当前列表此刻的显示顺序）作为初始手动顺序，
+     *    让用户从当前看到的顺序开始微调，避免首次切换时顺序跳变。
+     */
+    fun setHomeSort(mode: String, seedOrder: List<String> = emptyList()) {
+        val m = StationSort.normalize(mode)
+        store.homeSort = m
+        if (m == StationSort.MANUAL && store.manualOrder.isEmpty() && seedOrder.isNotEmpty()) {
+            val seed = StationSort.sanitize(seedOrder)
+            if (seed.isNotEmpty()) {
+                store.manualOrder.clear()
+                store.manualOrder.addAll(seed)
+            }
+        }
+        store.save()
+        _ui.update { it.copy(homeSort = m, manualOrder = store.manualOrder.toList()) }
+    }
+
+    /** 手动排序：在当前首页列表可见电台 [visibleIds] 内把 [id] 上（-1）/ 下（+1）移 [delta] 位并保存（其它模式切换后仍保留） */
+    fun moveManualStation(id: String, delta: Int, visibleIds: List<String>) {
+        val cur = store.manualOrder.toList()
+        val next = StationSort.move(cur, visibleIds, id, delta)
+        if (next == cur) return
+        store.manualOrder.clear()
+        store.manualOrder.addAll(next)
+        store.save()
+        _ui.update { it.copy(manualOrder = store.manualOrder.toList()) }
     }
 
     // ============================================================ 自定义分组电台（首页分组芯片）
